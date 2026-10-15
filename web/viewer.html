@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SmartNav Viewer</title>
+  <style>
+    :root { --espresso:#2b1d14; --brown:#4a3326; --gold:#d4af37; --cream:#f5ecdc; --camel:#c19a6b; }
+    body { margin:0; background:var(--espresso); color:var(--cream); font-family:system-ui,"Segoe UI",sans-serif; }
+    header { background:var(--brown); padding:12px 20px; display:flex; justify-content:space-between; align-items:center; }
+    h1 { margin:0; font-size:1.2rem; color:var(--gold); }
+    main { display:flex; gap:20px; padding:20px; flex-wrap:wrap; }
+    .video { flex:1 1 640px; background:#000; border-radius:12px; overflow:hidden; min-height:300px; display:grid; place-items:center; }
+    .video img { max-width:100%; display:block; }
+    aside { flex:0 0 260px; display:flex; flex-direction:column; gap:10px; }
+    .stat { background:var(--brown); border-radius:10px; padding:10px 14px; }
+    .stat .l { font-size:.75rem; text-transform:uppercase; color:var(--camel); letter-spacing:.5px; }
+    .stat .v { font-size:1.5rem; font-weight:700; font-variant-numeric:tabular-nums; }
+  </style>
+</head>
+<body>
+  <header><h1>SmartNav — laptop viewer</h1><span id="src">source: –</span></header>
+  <main>
+    <div class="video"><img src="/stream.mjpg" alt="Live camera feed from the phone"></div>
+    <aside>
+      <div class="stat"><div class="l">Frames / sec received</div><div class="v" id="fps">–</div></div>
+      <div class="stat"><div class="l">Phone round trip (avg)</div><div class="v" id="rtt">–</div></div>
+      <div class="stat"><div class="l">Laptop processing (avg)</div><div class="v" id="srv">–</div></div>
+      <div class="stat"><div class="l">Upload per frame (avg)</div><div class="v" id="kb">–</div></div>
+      <div class="stat"><div class="l">Frames total</div><div class="v" id="tot">–</div></div>
+      <div class="stat"><div class="l">Last frame</div><div class="v" id="age">–</div></div>
+    </aside>
+  </main>
+  <script>
+    const fmt = (v, unit) => (v === null || v === undefined) ? "–" : v + unit;
+    async function poll() {
+      try {
+        const s = await (await fetch("/api/stats", { cache: "no-store" })).json();
+        document.getElementById("fps").textContent = s.fps;
+        document.getElementById("rtt").textContent = fmt(s.round_trip_ms, " ms");
+        document.getElementById("srv").textContent = fmt(s.server_ms, " ms");
+        document.getElementById("kb").textContent = fmt(s.upload_kb, " KB");
+        document.getElementById("tot").textContent = s.total_frames;
+        document.getElementById("age").textContent = fmt(s.last_frame_age_s, " s ago");
+        document.getElementById("src").textContent = "source: " + s.source;
+      } catch (e) {}
+      setTimeout(poll, 1000);
+    }
+    poll();
+  </script>
+</body>
+</html>

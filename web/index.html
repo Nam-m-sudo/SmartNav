@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#2b1d14">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <title>SmartNav</title>
+  <link rel="stylesheet" href="/web/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <span class="brand">SmartNav</span>
+    <span id="conn" class="pill pill-off" aria-live="polite">Not started</span>
+  </header>
+
+  <main>
+    <!-- Live camera preview (for sighted helpers / the demo audience) -->
+    <section class="preview" aria-hidden="true">
+      <video id="video" playsinline muted autoplay></video>
+      <div id="previewHint" class="preview-hint">Camera preview appears here</div>
+    </section>
+
+    <!-- What the system is telling the user right now -->
+    <section class="guidance" aria-live="assertive">
+      <div id="guidanceText" class="guidance-text">Tap Start</div>
+    </section>
+
+    <!-- One huge button: easy to hit without seeing it -->
+    <button id="startBtn" class="big-btn" aria-label="Start navigation">Start</button>
+
+    <section class="stats" aria-label="Performance">
+      <div><span class="label">Updates / sec</span><span id="sFps">–</span></div>
+      <div><span class="label">Total delay</span><span id="sRtt">–</span></div>
+      <div><span class="label">Laptop time</span><span id="sServer">–</span></div>
+      <div><span class="label">Frame size</span><span id="sSize">–</span></div>
+    </section>
+
+    <button id="voiceTestBtn" class="small-btn">Test voice</button>
+    <p id="warning" class="warning" hidden></p>
+  </main>
+
+  <script src="/web/app.js"></script>
+</body>
+</html>

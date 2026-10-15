@@ -1,0 +1,14 @@
+# Python
+venv/
+__pycache__/
+*.pyc
+
+# Big model files stay only on the laptop
+models/*
+!models/README.md
+
+# Private / machine-specific
+.env
+certs/
+logs/*
+!logs/.gitkeep

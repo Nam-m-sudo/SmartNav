@@ -1,0 +1,65 @@
+# SmartNav — Smart Navigation for the Visually Impaired
+
+Phone = eyes, ears and mouth (camera, GPS, voice).
+Laptop = brain (YOLO + Depth Anything + path planner + maps).
+
+## Folder map
+
+| Path | What it is |
+|---|---|
+| `server/app.py` | Main server: start this |
+| `server/config.py` | **All settings in one place** |
+| `server/pipeline.py` | Frame in → guidance out (AI is added here part by part) |
+| `server/camera_sources.py` | Phone / webcam / WiFi-camera input (swappable) |
+| `server/stats.py` | FPS + delay numbers, saved to `logs/` as CSV |
+| `server/certs.py` | Makes the HTTPS certificate the phone needs |
+| `web/` | The phone page (`index.html`) and laptop viewer (`viewer.html`) |
+| `models/` | AI model files (not in Git) |
+| `tests/` | Self-tests |
+
+## First-time setup (Windows)
+
+1. Double-click **`setup.bat`** (creates `venv` and installs packages, takes 1–3 min).
+2. Double-click **`start_server.bat`**. It prints two addresses.
+3. When Windows Firewall asks, tick **Private networks** and click **Allow**.
+
+## Running
+
+| Where | Open |
+|---|---|
+| Phone (same WiFi as laptop) | the `https://192.168.x.x:5000` address the server prints |
+| Laptop viewer | `https://localhost:5000/viewer` |
+
+First visit shows "connection not private" because the certificate is self-made:
+- **Android Chrome:** Advanced → Proceed to … (unsafe)
+- **iPhone Safari:** Show Details → visit this website → Visit Website
+
+### Outdoors / on mobile data
+- **Easiest:** turn on the phone's **hotspot**, connect the laptop to it, restart the server and open the new address it prints.
+- **Or tunnel:** install once with `winget install --id Cloudflare.cloudflared`, run `start_tunnel.bat`, and open the `https://….trycloudflare.com` link it prints. The link changes every time.
+
+### Using a different camera (e.g. the WiFi glasses camera later)
+In Command Prompt before starting:
+```
+set SMARTNAV_SOURCE=opencv
+set SMARTNAV_CAMERA_URL=http://192.168.1.50:8080/video
+start_server.bat
+```
+(`SMARTNAV_CAMERA_URL=0` uses the laptop webcam.)
+
+## Self-test without the phone
+With the server running, in a second Command Prompt:
+```
+venv\Scripts\activate
+python tests\check_server.py
+```
+
+## Progress
+- [x] Part 1 — Foundation: phone ↔ laptop streaming, HTTPS, latency stats
+- [ ] Part 2 — YOLO detection
+- [ ] Part 3 — Depth Anything distance
+- [ ] Part 4 — Free-space planner
+- [ ] Part 5 — Voice + indoor app
+- [ ] Part 6 — Outdoor route setup
+- [ ] Part 7 — Outdoor navigation
+- [ ] Part 8 — Testing & polish
