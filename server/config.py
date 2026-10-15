@@ -63,7 +63,7 @@ STATS_WINDOW = 60                 # how many recent frames the live averages use
 #   "yolov8n.onnx" - nano:  fastest, good enough for most indoor scenes (default)
 #   "yolov8s.onnx" - small: noticeably more accurate (finds more, fewer mistakes),
 #                    about 2-3x slower. Make it with tools\export_yolo.py
-YOLO_MODEL = MODELS_DIR / os.environ.get("SMARTNAV_YOLO", "yolov8n.onnx")
+YOLO_MODEL = MODELS_DIR / os.environ.get("SMARTNAV_YOLO", "yolov8s.onnx")
 # CPU threads for the AI model. 0 = let ONNX Runtime decide (usually best).
 ONNX_THREADS = 0
 
