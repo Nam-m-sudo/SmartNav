@@ -67,6 +67,8 @@ function updateStats(result, rtt, bytes) {
   $("sRtt").textContent = Math.round(rtt) + " ms";
   $("sServer").textContent = Math.round(result.server_ms) + " ms";
   $("sSize").textContent = (bytes / 1024).toFixed(0) + " KB";
+  if (result.timing) $("sYolo").textContent = Math.round(result.timing.infer_ms) + " ms";
+  $("sObj").textContent = (result.objects || []).length;
 }
 
 // ---------------------------------------------------------------------------
@@ -161,7 +163,63 @@ async function sendLoop() {
 }
 
 function handleResult(result) {
-  // Part 4/5 will speak result.guidance here. Part 1: nothing to say yet.
+  const objects = result.objects || [];
+  drawBoxes(objects);
+  // Part 2: show (not speak yet) the most important object.
+  // Part 4/5 will replace this with spoken guidance ("Turn left", "Stop"...).
+  if (objects.length) {
+    const top = objects[0];
+    const where = top.direction === "ahead" ? "ahead" : "on " + top.direction;
+    setGuidance(cap(top.label) + " " + where);
+    const others = objects.slice(1, 4).map((o) => o.label).join(", ");
+    $("guidanceSub").textContent = others ? "Also: " + others : "";
+  } else {
+    setGuidance("Path clear");
+    $("guidanceSub").textContent = "";
+  }
+}
+
+const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+const BOX_COLORS = { 3: "#e5735f", 2: "#e6af28", 1: "#ebdcc8" };
+
+function drawBoxes(objects) {
+  // The preview uses object-fit: cover (video is cropped to fill the box),
+  // so work out the same crop to place boxes correctly.
+  const cv = $("overlay");
+  const rect = cv.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  if (cv.width !== Math.round(rect.width * dpr)) cv.width = Math.round(rect.width * dpr);
+  if (cv.height !== Math.round(rect.height * dpr)) cv.height = Math.round(rect.height * dpr);
+  const ctx = cv.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, rect.width, rect.height);
+  const vw = video.videoWidth, vh = video.videoHeight;
+  if (!vw || !vh) return;
+  const scale = Math.max(rect.width / vw, rect.height / vh);
+  const dw = vw * scale, dh = vh * scale;
+  const ox = (rect.width - dw) / 2, oy = (rect.height - dh) / 2;
+  ctx.font = "600 13px system-ui, sans-serif";
+  ctx.textBaseline = "top";
+  for (const o of objects) {
+    const [x1, y1, x2, y2] = o.box;
+    const x = ox + x1 * dw, y = oy + y1 * dh, w = (x2 - x1) * dw, h = (y2 - y1) * dh;
+    const color = BOX_COLORS[o.priority] || "#fff";
+    ctx.lineWidth = o.visible ? 3 : 1.5;
+    ctx.strokeStyle = color;
+    ctx.strokeRect(x, y, w, h);
+    const label = o.label + " " + Math.round(o.conf * 100) + "%";
+    const tw = ctx.measureText(label).width + 8;
+    const ly = Math.max(0, y - 18);
+    ctx.fillStyle = color;
+    ctx.fillRect(x, ly, tw, 18);
+    ctx.fillStyle = "#1c120c";
+    ctx.fillText(label, x + 4, ly + 2);
+  }
+}
+
+function clearBoxes() {
+  const cv = $("overlay");
+  cv.getContext("2d").clearRect(0, 0, cv.width, cv.height);
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -200,6 +258,8 @@ function stop() {
   state.stream = null;
   if (state.wakeLock) { state.wakeLock.release().catch(() => {}); state.wakeLock = null; }
   video.srcObject = null;
+  clearBoxes();
+  $("guidanceSub").textContent = "";
   $("previewHint").hidden = false;
   startBtn.textContent = "Start";
   startBtn.classList.remove("running");

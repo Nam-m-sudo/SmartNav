@@ -12,3 +12,6 @@ models/*
 certs/
 logs/*
 !logs/.gitkeep
+
+# Test output pictures
+tests/output/

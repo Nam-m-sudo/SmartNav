@@ -10,6 +10,9 @@ Laptop = brain (YOLO + Depth Anything + path planner + maps).
 | `server/app.py` | Main server: start this |
 | `server/config.py` | **All settings in one place** |
 | `server/pipeline.py` | Frame in → guidance out (AI is added here part by part) |
+| `server/detection.py` | YOLO object detection (ONNX Runtime) |
+| `server/tracker.py` | Keeps object IDs steady between frames, removes flicker |
+| `tools/export_yolo.py` | Makes other YOLO sizes (e.g. yolov8s) as .onnx |
 | `server/camera_sources.py` | Phone / webcam / WiFi-camera input (swappable) |
 | `server/stats.py` | FPS + delay numbers, saved to `logs/` as CSV |
 | `server/certs.py` | Makes the HTTPS certificate the phone needs |
@@ -47,6 +50,14 @@ start_server.bat
 ```
 (`SMARTNAV_CAMERA_URL=0` uses the laptop webcam.)
 
+## Choosing the YOLO model
+Default is `yolov8n.onnx` (fastest). For more accuracy, create `yolov8s.onnx` (see `models/README.md`) and before starting:
+```
+set SMARTNAV_YOLO=yolov8s.onnx
+start_server.bat
+```
+Compare speed and accuracy on your laptop with `python tests\benchmark_yolo.py`.
+
 ## Self-test without the phone
 With the server running, in a second Command Prompt:
 ```
@@ -56,7 +67,7 @@ python tests\check_server.py
 
 ## Progress
 - [x] Part 1 — Foundation: phone ↔ laptop streaming, HTTPS, latency stats
-- [ ] Part 2 — YOLO detection
+- [x] Part 2 — YOLO detection + tracking (boxes on phone and viewer)
 - [ ] Part 3 — Depth Anything distance
 - [ ] Part 4 — Free-space planner
 - [ ] Part 5 — Voice + indoor app

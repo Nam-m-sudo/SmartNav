@@ -18,12 +18,14 @@
     <!-- Live camera preview (for sighted helpers / the demo audience) -->
     <section class="preview" aria-hidden="true">
       <video id="video" playsinline muted autoplay></video>
+      <canvas id="overlay"></canvas>
       <div id="previewHint" class="preview-hint">Camera preview appears here</div>
     </section>
 
     <!-- What the system is telling the user right now -->
     <section class="guidance" aria-live="assertive">
       <div id="guidanceText" class="guidance-text">Tap Start</div>
+      <div id="guidanceSub" class="guidance-sub"></div>
     </section>
 
     <!-- One huge button: easy to hit without seeing it -->
@@ -34,6 +36,8 @@
       <div><span class="label">Total delay</span><span id="sRtt">–</span></div>
       <div><span class="label">Laptop time</span><span id="sServer">–</span></div>
       <div><span class="label">Frame size</span><span id="sSize">–</span></div>
+      <div><span class="label">YOLO time</span><span id="sYolo">–</span></div>
+      <div><span class="label">Objects</span><span id="sObj">–</span></div>
     </section>
 
     <button id="voiceTestBtn" class="small-btn">Test voice</button>
