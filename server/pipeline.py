@@ -19,12 +19,14 @@ import config
 import geometry
 from depth import DepthEstimator, colorize, object_distance
 from detection import YoloDetector
+from planner import Planner
 from tracker import Tracker, direction_of
 
 print(f"[pipeline] loading YOLO ({config.YOLO_MODEL.name})...")
 _detector = YoloDetector()
 _tracker = Tracker()
 _floor = geometry.FloorTracker(config.DEPTH_MODE)
+_planner = Planner()
 _depth_models = {}
 _mode = config.DEPTH_MODE
 _distances = {}                 # track id -> smoothed distance (m)
@@ -65,7 +67,7 @@ def get_mode():
     return _mode
 
 
-def process(frame):
+def process(frame, want_display=True):
     """
     Returns (result, display_frame)
       result        -> dict sent back to the phone as JSON
@@ -77,6 +79,7 @@ def process(frame):
     if now - _last_frame_time > 2.0:        # long gap = new session, forget the past
         _tracker.reset()
         _floor.reset()
+        _planner.reset()
         _distances.clear()
     _last_frame_time = now
 
@@ -111,6 +114,8 @@ def process(frame):
     for t in tracks:
         x1, y1, x2, y2 = t.box
         box = [x1 / w, y1 / h, x2 / w, y2 / h]
+        if geo is not None and _is_flat(geo, box):
+            continue                           # shadow / reflection / rug - lies flat on the floor
         cx = (box[0] + box[2]) / 2
         dist = None
         if depth is not None:
@@ -157,19 +162,31 @@ def process(frame):
                     path["object_id"] = o["id"]
                     break
 
-    display = draw(frame, objects, depth, geo, timing)
+    guidance = _planner.update(geo, objects)
+    display = draw(frame, objects, depth, geo, timing, guidance) if want_display else None
     result = {
         "width": w,
         "height": h,
         "mode": _mode,
         "objects": objects,
         "path": path,
-        "sectors": geo["sectors"] if geo else None,
+        "headings": geo["headings"] if geo else None,
+        "drop_nearest_m": geo["drop_nearest_m"] if geo else None,
         "floor": {k: geo[k] for k in ("floor_found", "camera_height_m", "camera_pitch_deg", "scale")} if geo else None,
         "timing": {k: round(v, 1) for k, v in timing.items()},
-        "guidance": None,   # Part 4, e.g. {"command": "turn_left", "say": "Turn left"}
+        "guidance": guidance,
     }
     return result, display
+
+
+def _is_flat(geo, box):
+    """True if the box is mostly floor (nothing sticks up) - e.g. YOLO saw a
+    'person' in your own shadow."""
+    fm = geo["floor_mask"]
+    fh, fw = fm.shape
+    r = fm[int(box[1] * fh):max(int(box[3] * fh), int(box[1] * fh) + 1),
+           int(box[0] * fw):max(int(box[2] * fw), int(box[0] * fw) + 1)]
+    return r.size > 0 and r.mean() > config.FLAT_OBJECT_FLOOR_FRACTION
 
 
 # ---------------------------------------------------------------------------
@@ -178,7 +195,10 @@ def process(frame):
 _COLORS = {3: (60, 80, 240), 2: (40, 175, 230), 1: (200, 220, 235)}
 
 
-def draw(frame, objects, depth, geo, timing):
+_URGENCY_COLORS = {0: (90, 190, 90), 1: (200, 200, 200), 2: (40, 175, 230), 3: (60, 60, 235)}
+
+
+def draw(frame, objects, depth, geo, timing, guidance=None):
     cam = frame.copy()
     h, w = cam.shape[:2]
     font = max(0.45, min(h, w) / 800)
@@ -198,6 +218,10 @@ def draw(frame, objects, depth, geo, timing):
     if "depth_ms" in timing:
         info += f"  depth {timing['depth_ms']:.0f}ms"
     cv2.putText(cam, info, (8, h - 10), cv2.FONT_HERSHEY_SIMPLEX, font, (0, 255, 0), 2, cv2.LINE_AA)
+    if guidance:
+        col = _URGENCY_COLORS[guidance["urgency"]]
+        cv2.rectangle(cam, (0, 0), (w, 34), (30, 22, 16), -1)
+        cv2.putText(cam, guidance["say"], (8, 24), cv2.FONT_HERSHEY_SIMPLEX, font * 1.05, col, 2, cv2.LINE_AA)
     if depth is None:
         return cam
 
@@ -211,9 +235,25 @@ def draw(frame, objects, depth, geo, timing):
         if geo["path_nearest_xy"]:
             px, py = int(geo["path_nearest_xy"][0] * w), int(geo["path_nearest_xy"][1] * h)
             cv2.drawMarker(dep, (px, py), (255, 255, 255), cv2.MARKER_CROSS, 22, 3)
+        # direction fan: one line per walking direction, length = free distance
+        import math
+        base = (w // 2, h - 6)
+        for hd in geo["headings"]:
+            frac = min(hd["clear_m"], 4.0) / 4.0
+            a = math.radians(hd["deg"])
+            L = int(frac * h * 0.45)
+            end = (int(base[0] + L * math.sin(a) * 2.2), int(base[1] - L * math.cos(a)))
+            c = (90, 200, 90) if hd["clear_m"] >= config.STEER_DISTANCE_M else (
+                (40, 175, 230) if hd["clear_m"] >= config.STOP_DISTANCE_M else (60, 60, 235))
+            chosen = guidance and guidance.get("heading_deg") == hd["deg"] and hd["deg"] != 0
+            cv2.line(dep, base, end, (255, 255, 255) if chosen else c, 6 if chosen else 3, cv2.LINE_AA)
         lines = [f"floor {'OK' if geo['floor_found'] else 'not seen'}  tilt {geo['camera_pitch_deg']:.0f}deg"
                  f"  scale x{geo['scale']:.2f}",
                  f"path: {geo['path_nearest_m']:.1f} m" if geo["path_nearest_m"] is not None else "path: clear"]
+        if geo.get("drop_nearest_m") is not None:
+            lines.append(f"DROP / STEPS DOWN {geo['drop_nearest_m']:.1f} m")
+        if geo.get("step_up_m") is not None:
+            lines.append(f"STEPS UP {geo['step_up_m']:.1f} m")
         for i, txt in enumerate(lines):
             cv2.putText(dep, txt, (8, 22 + i * 24), cv2.FONT_HERSHEY_SIMPLEX, font, (255, 255, 255), 2, cv2.LINE_AA)
     return np.hstack([cam, dep])

@@ -54,8 +54,12 @@ class FloorTracker:
 
         self.found_last = True
         if config.AUTO_SCALE_FROM_FLOOR:
-            lo, hi = config.SCALE_LIMITS
-            s_new = float(np.clip(config.PHONE_HEIGHT_M / d_raw, lo, hi))
+            lo, hi = config.SCALE_LIMITS[self.mode]
+            s_new = config.PHONE_HEIGHT_M / d_raw
+            if not lo <= s_new <= hi:
+                # impossible correction -> this flat surface is NOT the floor
+                # (desk top, bed, table seen from close up). Ignore it.
+                return self.update(None, None)
         else:
             s_new = manual
         a = config.FLOOR_SMOOTHING
@@ -133,7 +137,8 @@ def analyze(depth, floor_tracker):
       floor_found, camera_height_m, camera_pitch_deg, scale (raw depth -> metres),
       path_nearest_m      - nearest obstacle inside your walking corridor
       path_nearest_xy     - where it is in the depth map (normalised x, y)
-      sectors             - nearest obstacle per direction slice (left -> right)
+      headings            - free distance for each walking direction (left -> right)
+      drop_nearest_m      - nearest drop-off (stairs down / step) ahead
       obstacle_mask       - boolean image: True where something sticks up
       floor_mask          - boolean image: True on the floor
     """
@@ -169,15 +174,61 @@ def analyze(depth, floor_tracker):
         r, c = np.unravel_index(i, fwd.shape)
         path_xy = [round(float(cols[r, c]) / w, 3), round(float(rows[r, c]) / h, 3)]
 
-    # nearest obstacle per direction slice (used by the planner in Part 4)
-    angles = np.degrees(np.arctan2(side, np.maximum(fwd, 1e-3)))
-    edges = np.linspace(-config.SECTOR_SPAN_DEG / 2, config.SECTOR_SPAN_DEG / 2, config.SECTOR_COUNT + 1)
-    sectors = []
-    for i in range(config.SECTOR_COUNT):
-        m = obstacle & (angles >= edges[i]) & (angles < edges[i + 1])
-        near = float(np.percentile(fwd[m], 5)) if m.sum() >= config.MIN_OBSTACLE_POINTS else None
-        sectors.append({"from_deg": round(edges[i], 1), "to_deg": round(edges[i + 1], 1),
-                        "nearest_m": round(near, 2) if near is not None else None})
+    # DROP-OFFS (stairs going down, a step, a hole): surface clearly BELOW the
+    # floor, close ahead, spread ACROSS your walking width. Shiny tiles reflect
+    # people/furniture and look like small "holes" - a real stair edge instead
+    # runs across the whole corridor, so we require wide coverage.
+    drop_nearest = None
+    step_up = None
+    corridor = np.abs(side) < config.PATH_HALF_WIDTH_M + 0.1
+    bins = np.linspace(-(config.PATH_HALF_WIDTH_M + 0.1), config.PATH_HALF_WIDTH_M + 0.1, 7)
+
+    def coverage(mask):
+        return len(set(np.digitize(side[mask], bins).tolist()) & set(range(1, 7)))
+
+    if floor_tracker.found_last:
+        drop = (height < -config.DROP_MIN_DEPTH_M) & (fwd > 0.2) & (fwd < config.DROP_RANGE_M) & corridor
+        if drop.sum() >= config.MIN_DROP_POINTS and coverage(drop) >= config.DROP_MIN_COVERAGE:
+            d0 = float(np.percentile(fwd[drop], 10))
+            # real stairs: the floor does NOT continue at the same level beyond the
+            # edge. If plenty of floor is seen further on, it was a reflection.
+            floor_beyond = (np.abs(height) < config.FLOOR_INLIER_M * 2) & corridor & (fwd > d0 + 0.3)
+            # real stairs are a SHARP edge: level floor just before, clearly lower
+            # just after. The depth model sometimes bends far floor gently
+            # downward - that is NOT a step.
+            before = corridor & (fwd > d0 - 0.6) & (fwd < d0 - 0.1) & (height > -0.5) & (height < 0.1)
+            after = drop & (fwd < d0 + 0.5)
+            sharp = (before.sum() >= 5 and after.sum() >= 5 and
+                     np.median(height[before]) > -0.08 and
+                     np.median(height[before]) - np.median(height[after]) > config.DROP_MIN_DEPTH_M)
+            if floor_beyond.sum() < 0.5 * drop.sum() and sharp:
+                drop_nearest = d0
+
+        # STEPS UP: the nearest thing in the corridor is LOW (a step), and spans
+        # the whole width (a wall or chair is tall / narrow)
+        near_obs = obstacle & corridor
+        if near_obs.sum() >= config.MIN_OBSTACLE_POINTS:
+            f0 = np.percentile(fwd[near_obs], 5)
+            band = near_obs & (fwd < f0 + 0.25)
+            if (band.sum() >= config.MIN_OBSTACLE_POINTS and np.percentile(height[band], 90) < config.STEP_MAX_HEIGHT_M
+                    and coverage(band) >= config.DROP_MIN_COVERAGE):
+                step_up = float(f0)
+
+    # HEADINGS (used by the planner): for each possible walking direction,
+    # how far could a 70 cm-wide body walk before touching an obstacle?
+    # Directions are limited to what the camera can see (portrait phone sees
+    # only about +-19 degrees to each side).
+    headings = []
+    for deg in config.HEADINGS_DEG:
+        a = math.radians(deg)
+        f2 = fwd * math.cos(a) + side * math.sin(a)       # distance along that direction
+        s2 = side * math.cos(a) - fwd * math.sin(a)       # sideways offset from it
+        m = obstacle & (np.abs(s2) < config.PATH_HALF_WIDTH_M) & (f2 > 0.1)
+        clear = float(np.percentile(f2[m], 5)) if m.sum() >= config.MIN_OBSTACLE_POINTS else config.OBSTACLE_RANGE_M
+        # same direction, but a SLIM corridor (squeezing through a narrow gap)
+        mn = obstacle & (np.abs(s2) < config.NARROW_HALF_WIDTH_M) & (f2 > 0.1)
+        narrow = float(np.percentile(f2[mn], 5)) if mn.sum() >= config.MIN_OBSTACLE_POINTS else config.OBSTACLE_RANGE_M
+        headings.append({"deg": deg, "clear_m": round(clear, 2), "narrow_m": round(narrow, 2)})
 
     # pitch: how far the phone is tilted down (0 = level)
     pitch = math.degrees(math.asin(np.clip(-n[2], -1, 1)))
@@ -193,7 +244,9 @@ def analyze(depth, floor_tracker):
         "camera_pitch_deg": round(pitch, 1),
         "path_nearest_m": round(path_nearest, 2) if path_nearest is not None else None,
         "path_nearest_xy": path_xy,
-        "sectors": sectors,
+        "drop_nearest_m": round(drop_nearest, 2) if drop_nearest is not None else None,
+        "step_up_m": round(step_up, 2) if step_up is not None else None,
+        "headings": headings,
         "obstacle_mask": obstacle_mask,
         "floor_mask": floor_mask,
     }

@@ -25,6 +25,7 @@ class FrameHub:
         self.frame_id = 0
         self.timestamp = 0.0
         self.source_name = "none"
+        self.viewers = 0             # laptop viewer pages currently open
 
     def publish(self, frame, source_name, display_frame=None):
         with self._lock:
@@ -32,10 +33,11 @@ class FrameHub:
             self.frame_id += 1
             self.timestamp = time.time()
             self.source_name = source_name
-            shown = display_frame if display_frame is not None else frame
-            ok, buf = cv2.imencode(".jpg", shown, [cv2.IMWRITE_JPEG_QUALITY, 75])
-            if ok:
-                self.display_jpeg = buf.tobytes()
+            if self.viewers > 0:                 # only spend time on JPEG if someone watches
+                shown = display_frame if display_frame is not None else frame
+                ok, buf = cv2.imencode(".jpg", shown, [cv2.IMWRITE_JPEG_QUALITY, 75])
+                if ok:
+                    self.display_jpeg = buf.tobytes()
             self._new_frame.notify_all()
             return self.frame_id
 

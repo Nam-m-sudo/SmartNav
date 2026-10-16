@@ -36,7 +36,7 @@ worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pipeline")
 
 
 def _process_and_publish(frame, source_name):
-    result, display = pipeline.process(frame)
+    result, display = pipeline.process(frame, want_display=hub.viewers > 0)
     frame_id = hub.publish(frame, source_name, display)
     return result, frame_id
 
@@ -142,13 +142,17 @@ def mjpeg_stream():
     """Live video for the laptop viewer page."""
     def generate():
         last_id = -1
-        while True:
-            frame_id, jpeg = hub.wait_for_display(last_id, timeout=1.0)
-            if jpeg is None or frame_id == last_id:
-                continue
-            last_id = frame_id
-            yield (b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
-                   + str(len(jpeg)).encode() + b"\r\n\r\n" + jpeg + b"\r\n")
+        hub.viewers += 1
+        try:
+            while True:
+                frame_id, jpeg = hub.wait_for_display(last_id, timeout=1.0)
+                if jpeg is None or frame_id == last_id:
+                    continue
+                last_id = frame_id
+                yield (b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                       + str(len(jpeg)).encode() + b"\r\n\r\n" + jpeg + b"\r\n")
+        finally:
+            hub.viewers -= 1
     return Response(generate(), mimetype="multipart/x-mixed-replace; boundary=frame")
 
 

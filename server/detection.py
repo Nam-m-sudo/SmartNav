@@ -119,6 +119,7 @@ class YoloDetector:
                 "box": [float(x1[i]), float(y1[i]), float(x2[i]), float(y2[i])],
             } for i in np.array(idx).flatten()]
             detections = _merge_split_boxes(raw)
+            detections = [d for d in detections if _near_rule_ok(d, fh) and _shape_ok(d)]
         t3 = time.perf_counter()
         timing = {
             "pre_ms": (t1 - t0) * 1000,
@@ -153,3 +154,21 @@ def _merge_split_boxes(dets):
             if merged:
                 break
     return dets
+
+
+def _near_rule_ok(det, frame_h):
+    """Big furniture classes at low confidence only count when they reach the
+    bottom of the picture (right in front of you)."""
+    strict = config.NEAR_ONLY_CLASSES.get(det["label"])
+    if strict is None or det["conf"] >= strict:
+        return True
+    return det["box"][3] >= frame_h * config.NEAR_BOTTOM_FRACTION
+
+
+def _shape_ok(det):
+    """A standing/walking person is taller than wide. A 'person' box much wider
+    than tall is usually your own shadow or a reflection on the floor."""
+    if det["label"] != "person":
+        return True
+    x1, y1, x2, y2 = det["box"]
+    return (x2 - x1) <= config.PERSON_MAX_ASPECT * (y2 - y1)

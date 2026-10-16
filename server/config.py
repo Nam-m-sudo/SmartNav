@@ -104,6 +104,14 @@ CLASS_CONF_OVERRIDES = {
     "traffic light": 0.50, "stop sign": 0.55, "umbrella": 0.50,
     "tv": 0.50, "sink": 0.50,
 }
+# Classes that are only trusted at the low threshold above when the box
+# reaches the bottom of the picture (= right in front of you). Elsewhere they
+# need STRICT confidence. (Testing: a folding desk across the room was called
+# "bed" at 0.3-0.4.)
+NEAR_ONLY_CLASSES = {"bed": 0.55, "dining table": 0.50, "couch": 0.45}
+NEAR_BOTTOM_FRACTION = 0.85
+PERSON_MAX_ASPECT = 1.3     # "person" boxes wider than 1.3x their height = shadow/reflection
+
 # When one object gets split into several boxes (e.g. an office chair seen as
 # "back" + "seat" + "arm"), boxes of the SAME class that overlap by at least
 # this fraction of the smaller box are merged into one box covering both.
@@ -137,14 +145,17 @@ DEPTH_MODELS = {
 # But we KNOW how high the phone is held, so the floor acts as a ruler:
 #   real scale = PHONE_HEIGHT_M / (floor distance the model sees below the camera)
 AUTO_SCALE_FROM_FLOOR = True
-PHONE_HEIGHT_M = 1.30         # floor -> phone height while walking (measure yours!)
+PHONE_HEIGHT_M = 1.08         # floor -> phone height while walking (measured with tape: 1.08 m)
 SCALE_SMOOTHING = 0.15        # how fast the auto-scale adapts (small = steady)
-SCALE_LIMITS = (0.3, 2.5)     # never trust a correction outside this range
+# A "floor" whose correction falls outside this range is NOT the floor (e.g. a
+# desk top or bed seen from close up gave x1.55) -> ignored, last good value kept.
+# Range from testing on your house: real floors needed x0.41 - x0.65 indoors.
+SCALE_LIMITS = {"indoor": (0.30, 0.80), "outdoor": (0.30, 2.50)}
 
 # Manual multiplier, used as the starting value (and as the only correction
 # when AUTO_SCALE_FROM_FLOOR = False). Tape-measure test: app says 2.4 m,
 # real 2.0 m -> 2.0 / 2.4 = 0.83
-DEPTH_SCALE = {"indoor": 0.6, "outdoor": 1.0}
+DEPTH_SCALE = {"indoor": 0.47, "outdoor": 1.0}   # indoor: average of the tape-photo tests
 
 # Run YOLO and depth at the same time? Only faster if their thread counts are
 # split so they don't fight over the CPU (tools\\tune_speed.py decides).
@@ -174,12 +185,44 @@ FLOOR_SMOOTHING = 0.3
 OBSTACLE_MIN_HEIGHT_M = 0.12  # sticks up at least 12 cm from the floor (a bottle, a step)
 OBSTACLE_MAX_HEIGHT_M = 2.0   # ignore the ceiling, fans, things above your head
 OBSTACLE_RANGE_M = 6.0        # ignore anything further than this
-PATH_HALF_WIDTH_M = 0.35      # your walking corridor = 70 cm wide
+PATH_HALF_WIDTH_M = 0.30      # your walking corridor = 60 cm wide (shoulders + margin)
 MIN_OBSTACLE_POINTS = 6       # ignore tiny specks of noise
 
-# Direction slices for the planner (Part 4)
-SECTOR_COUNT = 7
-SECTOR_SPAN_DEG = 70
+# Drop-offs (stairs down, steps, holes): surface this far BELOW the floor
+DROP_MIN_DEPTH_M = 0.25       # (0.15 gave false alarms from shiny-tile reflections)
+DROP_RANGE_M = 2.5
+MIN_DROP_POINTS = 12
+DROP_MIN_COVERAGE = 4          # must cover 4 of 6 slices of your walking width
+DROP_CONFIRM_FRAMES = 3        # ...in 3 of the last 4 frames (reflections flicker, stairs stay)
+STEP_MAX_HEIGHT_M = 0.35       # nearest thing ahead lower than this + full width = steps up
+# A detected object whose box is mostly flat floor (a shadow, a reflection,
+# a rug) is not a real obstacle -> ignored
+FLAT_OBJECT_FLOOR_FRACTION = 0.75
+
+# Walking directions the planner considers (degrees, - = left, + = right).
+# A portrait phone camera only sees about +-19 deg, so we stay inside that.
+HEADINGS_DEG = [-18, -12, -6, 0, 6, 12, 18]
 
 # Viewer colouring
 DEPTH_VIEW_MAX_M = 6.0
+
+# ---------------------------------------------------------------------------
+# Part 4 - Free-space planner ("keep going / slightly left / turn right / stop")
+# ---------------------------------------------------------------------------
+STEER_DISTANCE_M = 2.5      # obstacle in your path closer than this -> start steering
+                            # (decide early: when close, the narrow camera can't see the gaps)
+STOP_DISTANCE_M = 0.9       # closer than this -> "Stop"
+DROP_STOP_M = 2.0           # stairs / drop-off closer than this -> "Stop. Steps ahead"
+                            # (the first step down is hidden from above, so it is seen ~0.5 m late)
+MIN_FREE_M = 1.2            # a direction must be free at least this far to suggest it
+BETTER_BY_M = 0.5           # ...and reach at least this far past the obstacle ahead
+SLIGHT_MAX_DEG = 12         # up to 12 deg = "slightly left/right", beyond = "turn"
+TURN_PENALTY_PER_DEG = 0.03 # prefer small turns (1 deg costs 3 cm of free space)
+SIDE_STICKINESS_M = 0.8     # keep the same side unless the other is clearly better
+CONFIRM_FRAMES = 2          # a new (non-danger) instruction must repeat this often
+SIDE_MEMORY_S = 4.0
+# Narrow gaps (between a bed and a chair, a doorway...): if the normal 60 cm
+# corridor is blocked but a slim corridor straight through is clear, say
+# "Narrow gap, go straight slowly" instead of "Stop".
+NARROW_HALF_WIDTH_M = 0.17
+NARROW_MIN_CLEAR_M = 1.5         # remember "go left/right" this long once the gap is out of view

@@ -48,7 +48,11 @@ function setConn(text, kind) {
   el.className = "pill " + (kind === "ok" ? "pill-ok" : kind === "bad" ? "pill-bad" : "pill-off");
 }
 
-function setGuidance(text) { $("guidanceText").textContent = text; }
+function setGuidance(text, urgency) {
+  $("guidanceText").textContent = text;
+  const box = document.querySelector(".guidance");
+  box.dataset.urgency = urgency === undefined ? "" : String(urgency);
+}
 
 function showWarning(html) {
   const w = $("warning");
@@ -170,22 +174,19 @@ async function sendLoop() {
 function handleResult(result) {
   const objects = result.objects || [];
   drawBoxes(objects);
-  // Part 3: SHOW (not speak yet) what is nearest. Part 4/5 turn this into
-  // spoken guidance ("Turn left", "Stop"...).
-  const path = result.path;
-  let headline = null;                     // the object already named in the big text
-  if (path && path.nearest_m !== null && path.nearest_m < 3) {
-    setGuidance(cap(path.label || "obstacle") + " " + path.nearest_m.toFixed(1) + " m ahead");
-    headline = objects.find((o) => o.id === path.object_id) || null;
+  const g = result.guidance;
+  if (g) {
+    // Part 4: the planner's instruction. (Part 5 will SPEAK it.)
+    setGuidance(g.say, g.urgency);
+    if (g.changed && g.urgency >= 3) vibrate([250, 80, 250]);
   } else if (objects.length) {
-    headline = objects[0];
-    setGuidance(describe(headline));
+    setGuidance(describe(objects[0]), 1);   // no depth model -> describe only
   } else {
-    setGuidance("Path clear");
+    setGuidance("Path clear", 0);
   }
-  const others = objects.filter((o) => o !== headline).slice(0, 3)
+  const others = objects.slice(0, 3)
     .map((o) => o.label + (o.distance_m !== null ? " " + o.distance_m.toFixed(1) + " m" : ""));
-  $("guidanceSub").textContent = others.length ? "Also: " + others.join(", ") : "";
+  $("guidanceSub").textContent = others.length ? "Seen: " + others.join(", ") : "";
 }
 
 function whereText(direction) {

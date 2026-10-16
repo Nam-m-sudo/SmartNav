@@ -13,7 +13,9 @@ Laptop = brain (YOLO + Depth Anything + path planner + maps).
 | `server/detection.py` | YOLO object detection (ONNX Runtime) |
 | `server/tracker.py` | Keeps object IDs steady between frames, removes flicker |
 | `server/depth.py` | Depth Anything V2 metric depth (distance of every pixel, in metres) |
-| `server/geometry.py` | Finds the floor and anything sticking up from it (unknown obstacles) |
+| `server/geometry.py` | Finds the floor, obstacles sticking up, stairs/drops, and free distance per walking direction |
+| `server/planner.py` | Turns distances into ONE instruction: keep going / slightly left / turn right / stop |
+| `tools/tune_speed.py` | Finds the fastest thread settings for your laptop |
 | `tools/export_yolo.py` | Makes other YOLO sizes (e.g. yolov8s) as .onnx |
 | `tools/export_depth.py` | Converts a Depth Anything .pth into .onnx (indoor / outdoor) |
 | `server/camera_sources.py` | Phone / webcam / WiFi-camera input (swappable) |
@@ -62,6 +64,12 @@ Default mode is indoor. Switch live with the **Indoor / Outdoor** buttons on the
 Check distances on photos without the phone: `python tests\benchmark_depth.py C:\path\to\photos`
 Calibrate: on the viewer, click on an object whose real distance you measured; if it's off, set `DEPTH_SCALE` in config.
 
+## Test on recorded videos (no phone needed)
+```
+python tests\run_video.py C:\path\to\video_or_folder
+```
+Saves `tests\output\<name>_guided.mp4` (camera + depth + instruction) and prints a timeline of instructions.
+
 ## Self-test without the phone
 With the server running, in a second Command Prompt:
 ```
@@ -73,7 +81,7 @@ python tests\check_server.py
 - [x] Part 1 — Foundation: phone ↔ laptop streaming, HTTPS, latency stats
 - [x] Part 2 — YOLO detection + tracking (boxes on phone and viewer)
 - [x] Part 3 — Depth Anything distance + floor / unknown-obstacle detection
-- [ ] Part 4 — Free-space planner
+- [x] Part 4 — Free-space planner (keep going / slightly left-right / turn / stop / steps)
 - [ ] Part 5 — Voice + indoor app
 - [ ] Part 6 — Outdoor route setup
 - [ ] Part 7 — Outdoor navigation

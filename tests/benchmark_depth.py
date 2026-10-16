@@ -60,7 +60,8 @@ for img_path in samples:
     p = result["path"] or {}
     path_txt = f"{p.get('label') or 'obstacle'} {p['nearest_m']} m" if p.get("nearest_m") else "clear"
     floor = result["floor"] or {}
-    print(f"{img_path.name[:40]:40s} | path: {path_txt:18s} | floor: "
+    g = result.get("guidance") or {}
+    print(f"{img_path.name[:28]:28s} | SAYS: {g.get('say', '-'):40s} | path: {path_txt:16s} | floor: "
           f"{'yes' if floor.get('floor_found') else 'no ':3s} | {objs}")
     cv2.imwrite(str(out_dir / f"depth_{img_path.stem}.jpg"), display)
 
