@@ -2,29 +2,67 @@
 The processing pipeline: one frame in -> guidance out.
 
 Part 1: frame arrives
-Part 2: YOLO detection + tracking      <- now
-Part 3: Depth Anything distance        (next)
-Part 4: free-space planner             (later)
+Part 2: YOLO detection + tracking          (what is there)
+Part 3: Depth Anything + floor geometry    (how far, and what sticks up)  <- now
+Part 4: free-space planner                 (which way to walk)            (next)
 
 app.py never changes when steps are added - it just calls process().
 """
 
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import cv2
+import numpy as np
 
 import config
+import geometry
+from depth import DepthEstimator, colorize, object_distance
 from detection import YoloDetector
 from tracker import Tracker, direction_of
 
-print("[pipeline] loading YOLO model...")
+print(f"[pipeline] loading YOLO ({config.YOLO_MODEL.name})...")
 _detector = YoloDetector()
 _tracker = Tracker()
+_floor = geometry.FloorTracker(config.DEPTH_MODE)
+_depth_models = {}
+_mode = config.DEPTH_MODE
+_distances = {}                 # track id -> smoothed distance (m)
 _last_frame_time = 0.0
-print("[pipeline] YOLO ready")
+_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="model")
+latest = {"depth": None}        # newest depth map, for click-to-measure on the viewer
 
-# BGR colours for the laptop viewer boxes, by priority
-_COLORS = {3: (60, 80, 240), 2: (40, 175, 230), 1: (200, 220, 235)}
+
+def _get_depth_model(mode):
+    if not config.DEPTH_ENABLED:
+        return None
+    if mode not in _depth_models:
+        try:
+            print(f"[pipeline] loading depth model ({mode})...")
+            _depth_models[mode] = DepthEstimator(mode)
+        except FileNotFoundError as e:
+            print(f"[pipeline] WARNING: {e}\n[pipeline] continuing WITHOUT depth")
+            _depth_models[mode] = None
+    return _depth_models[mode]
+
+
+_get_depth_model(_mode)
+print("[pipeline] ready")
+
+
+def set_mode(mode):
+    """Switch indoor/outdoor depth model at run time."""
+    global _mode
+    if mode in config.DEPTH_MODELS and mode != _mode:
+        _mode = mode
+        _floor.mode = mode
+        _floor.reset()
+        _get_depth_model(mode)
+    return _mode
+
+
+def get_mode():
+    return _mode
 
 
 def process(frame):
@@ -36,59 +74,146 @@ def process(frame):
     global _last_frame_time
     h, w = frame.shape[:2]
     now = time.time()
-    if now - _last_frame_time > 2.0:        # long gap = new session, forget old objects
+    if now - _last_frame_time > 2.0:        # long gap = new session, forget the past
         _tracker.reset()
+        _floor.reset()
+        _distances.clear()
     _last_frame_time = now
 
-    detections, timing = _detector.detect(frame)
+    # --- run YOLO and depth (at the same time if enabled) -------------------
+    depth_model = _get_depth_model(_mode)
+    timing = {}
+    if depth_model and config.RUN_MODELS_IN_PARALLEL:
+        f_det = _pool.submit(_detector.detect, frame)
+        f_dep = _pool.submit(depth_model.estimate, frame)
+        detections, t = f_det.result()
+        depth, timing["depth_ms"] = f_dep.result()
+    else:
+        detections, t = _detector.detect(frame)
+        depth = None
+        if depth_model:
+            depth, timing["depth_ms"] = depth_model.estimate(frame)
+    timing.update(t)
     tracks = _tracker.update(detections)
 
+    # --- geometry: floor + unknown obstacles --------------------------------
+    geo = None
+    if depth is not None:
+        t0 = time.perf_counter()
+        geo = geometry.analyze(depth, _floor)
+        depth = depth * geo["scale"]                 # raw model depth -> real metres
+        timing["geometry_ms"] = (time.perf_counter() - t0) * 1000
+        latest["depth"] = depth
+
+    # --- objects with distance ----------------------------------------------
     objects = []
+    live_ids = set()
     for t in tracks:
         x1, y1, x2, y2 = t.box
-        cx = (x1 + x2) / 2 / w
+        box = [x1 / w, y1 / h, x2 / w, y2 / h]
+        cx = (box[0] + box[2]) / 2
+        dist = None
+        if depth is not None:
+            raw = object_distance(depth, box)
+            if raw is not None:
+                prev = _distances.get(t.id)
+                a = config.DISTANCE_SMOOTHING
+                dist = raw if prev is None else a * raw + (1 - a) * prev
+                _distances[t.id] = dist
+        live_ids.add(t.id)
         objects.append({
             "id": t.id,
             "label": t.label,
             "conf": round(t.conf, 2),
             "priority": config.NAV_CLASSES.get(t.label, 1),
-            # normalised 0-1 so the phone can draw boxes at any screen size
-            "box": [round(x1 / w, 4), round(y1 / h, 4), round(x2 / w, 4), round(y2 / h, 4)],
+            "box": [round(v, 4) for v in box],
             "center_x": round(cx, 3),
-            "height_ratio": round((y2 - y1) / h, 3),   # bigger = probably closer (Part 3 gives metres)
+            "height_ratio": round(box[3] - box[1], 3),
             "direction": direction_of(cx),
+            "distance_m": round(dist, 1) if dist is not None else None,
             "visible": t.misses == 0,
         })
-    # most important first: priority, then size (closer-looking)
-    objects.sort(key=lambda o: (o["priority"], o["height_ratio"]), reverse=True)
+    for k in list(_distances):
+        if k not in live_ids:
+            del _distances[k]
 
-    display = draw(frame, objects, timing)
+    # most important first: priority, then nearest
+    def sort_key(o):
+        d = o["distance_m"] if o["distance_m"] is not None else 99 - o["height_ratio"] * 10
+        return (-o["priority"], d)
+    objects.sort(key=sort_key)
+
+    # --- what is nearest in the walking corridor? ---------------------------
+    path = None
+    if geo:
+        path = {"nearest_m": geo["path_nearest_m"], "label": None, "object_id": None,
+                "xy": geo["path_nearest_xy"]}
+        if geo["path_nearest_xy"]:
+            px, py = geo["path_nearest_xy"]
+            for o in objects:          # is that obstacle one of YOLO's objects?
+                bx1, by1, bx2, by2 = o["box"]
+                if bx1 <= px <= bx2 and by1 <= py <= by2:
+                    path["label"] = o["label"]
+                    path["object_id"] = o["id"]
+                    break
+
+    display = draw(frame, objects, depth, geo, timing)
     result = {
         "width": w,
         "height": h,
+        "mode": _mode,
         "objects": objects,
+        "path": path,
+        "sectors": geo["sectors"] if geo else None,
+        "floor": {k: geo[k] for k in ("floor_found", "camera_height_m", "camera_pitch_deg", "scale")} if geo else None,
         "timing": {k: round(v, 1) for k, v in timing.items()},
         "guidance": None,   # Part 4, e.g. {"command": "turn_left", "say": "Turn left"}
     }
     return result, display
 
 
-def draw(frame, objects, timing):
-    display = frame.copy()
-    h, w = display.shape[:2]
+# ---------------------------------------------------------------------------
+# Laptop viewer picture: camera + boxes on the left, depth map on the right
+# ---------------------------------------------------------------------------
+_COLORS = {3: (60, 80, 240), 2: (40, 175, 230), 1: (200, 220, 235)}
+
+
+def draw(frame, objects, depth, geo, timing):
+    cam = frame.copy()
+    h, w = cam.shape[:2]
+    font = max(0.45, min(h, w) / 800)
     thick = max(2, round(min(h, w) / 300))
-    font_scale = max(0.5, min(h, w) / 900)
     for o in objects:
         x1, y1, x2, y2 = (int(o["box"][0] * w), int(o["box"][1] * h),
                           int(o["box"][2] * w), int(o["box"][3] * h))
         color = _COLORS[o["priority"]]
-        cv2.rectangle(display, (x1, y1), (x2, y2), color, thick if o["visible"] else 1)
-        text = f"{o['label']} {o['conf']:.2f} #{o['id']}"
-        (tw, th), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, font_scale, 1)
+        cv2.rectangle(cam, (x1, y1), (x2, y2), color, thick if o["visible"] else 1)
+        dist = f" {o['distance_m']:.1f}m" if o["distance_m"] is not None else ""
+        text = f"{o['label']}{dist}"
+        (tw, th), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, font, 1)
         ty = max(y1, th + 6)
-        cv2.rectangle(display, (x1, ty - th - 6), (x1 + tw + 6, ty), color, -1)
-        cv2.putText(display, text, (x1 + 3, ty - 4), cv2.FONT_HERSHEY_SIMPLEX,
-                    font_scale, (20, 20, 20), 1, cv2.LINE_AA)
-    cv2.putText(display, f"YOLO {timing['infer_ms']:.0f} ms", (10, h - 12),
-                cv2.FONT_HERSHEY_SIMPLEX, font_scale, (0, 255, 0), 2, cv2.LINE_AA)
-    return display
+        cv2.rectangle(cam, (x1, ty - th - 6), (x1 + tw + 6, ty), color, -1)
+        cv2.putText(cam, text, (x1 + 3, ty - 4), cv2.FONT_HERSHEY_SIMPLEX, font, (20, 20, 20), 1, cv2.LINE_AA)
+    info = f"YOLO {timing.get('infer_ms', 0):.0f}ms"
+    if "depth_ms" in timing:
+        info += f"  depth {timing['depth_ms']:.0f}ms"
+    cv2.putText(cam, info, (8, h - 10), cv2.FONT_HERSHEY_SIMPLEX, font, (0, 255, 0), 2, cv2.LINE_AA)
+    if depth is None:
+        return cam
+
+    # depth panel, same size as the camera picture
+    dep = colorize(cv2.resize(depth, (w, h), interpolation=cv2.INTER_NEAREST))
+    if geo:
+        om = cv2.resize(geo["obstacle_mask"].astype(np.uint8), (w, h), interpolation=cv2.INTER_NEAREST) > 0
+        fm = cv2.resize(geo["floor_mask"].astype(np.uint8), (w, h), interpolation=cv2.INTER_NEAREST) > 0
+        dep[fm] = (0.55 * dep[fm] + 0.45 * np.array([90, 170, 60])).astype(np.uint8)    # floor = green tint
+        dep[om] = (0.45 * dep[om] + 0.55 * np.array([40, 40, 230])).astype(np.uint8)    # obstacle = red tint
+        if geo["path_nearest_xy"]:
+            px, py = int(geo["path_nearest_xy"][0] * w), int(geo["path_nearest_xy"][1] * h)
+            cv2.drawMarker(dep, (px, py), (255, 255, 255), cv2.MARKER_CROSS, 22, 3)
+        lines = [f"floor {'OK' if geo['floor_found'] else 'not seen'}  tilt {geo['camera_pitch_deg']:.0f}deg"
+                 f"  scale x{geo['scale']:.2f}",
+                 f"path: {geo['path_nearest_m']:.1f} m" if geo["path_nearest_m"] is not None else "path: clear"]
+        for i, txt in enumerate(lines):
+            cv2.putText(dep, txt, (8, 22 + i * 24), cv2.FONT_HERSHEY_SIMPLEX, font, (255, 255, 255), 2, cv2.LINE_AA)
+    return np.hstack([cam, dep])

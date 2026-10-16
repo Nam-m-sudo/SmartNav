@@ -22,15 +22,18 @@ import config
 
 
 class YoloDetector:
-    def __init__(self, model_path=config.YOLO_MODEL):
+    def __init__(self, model_path=config.YOLO_MODEL, threads=None):
         if not model_path.exists():
             raise FileNotFoundError(
                 f"YOLO model not found: {model_path}\n"
                 f"Copy yolov8n.onnx into the models folder (see models/README.md).")
         opts = ort.SessionOptions()
         opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-        if config.ONNX_THREADS:
-            opts.intra_op_num_threads = config.ONNX_THREADS
+        threads = config.YOLO_THREADS if threads is None else threads
+        if threads:
+            opts.intra_op_num_threads = threads
+        if config.RUN_MODELS_IN_PARALLEL or threads:
+            opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
         self.session = ort.InferenceSession(str(model_path), opts, providers=["CPUExecutionProvider"])
         inp = self.session.get_inputs()[0]
         self.input_name = inp.name

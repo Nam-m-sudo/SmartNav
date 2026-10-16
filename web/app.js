@@ -67,7 +67,12 @@ function updateStats(result, rtt, bytes) {
   $("sRtt").textContent = Math.round(rtt) + " ms";
   $("sServer").textContent = Math.round(result.server_ms) + " ms";
   $("sSize").textContent = (bytes / 1024).toFixed(0) + " KB";
-  if (result.timing) $("sYolo").textContent = Math.round(result.timing.infer_ms) + " ms";
+  if (result.timing) {
+    $("sYolo").textContent = Math.round(result.timing.infer_ms) + " ms";
+    $("sDepth").textContent = result.timing.depth_ms ? Math.round(result.timing.depth_ms) + " ms" : "off";
+  }
+  $("sFloor").textContent = !result.floor ? "–" : result.floor.floor_found
+    ? "seen · " + result.floor.camera_pitch_deg + "°" : "not seen";
   $("sObj").textContent = (result.objects || []).length;
 }
 
@@ -165,26 +170,41 @@ async function sendLoop() {
 function handleResult(result) {
   const objects = result.objects || [];
   drawBoxes(objects);
-  // Part 2: show (not speak yet) the most important object.
-  // Part 4/5 will replace this with spoken guidance ("Turn left", "Stop"...).
-  if (objects.length) {
-    const top = objects[0];
-    const where = top.direction === "ahead" ? "ahead" : "on " + top.direction;
-    setGuidance(cap(top.label) + " " + where);
-    const others = objects.slice(1, 4).map((o) => o.label).join(", ");
-    $("guidanceSub").textContent = others ? "Also: " + others : "";
+  // Part 3: SHOW (not speak yet) what is nearest. Part 4/5 turn this into
+  // spoken guidance ("Turn left", "Stop"...).
+  const path = result.path;
+  let headline = null;                     // the object already named in the big text
+  if (path && path.nearest_m !== null && path.nearest_m < 3) {
+    setGuidance(cap(path.label || "obstacle") + " " + path.nearest_m.toFixed(1) + " m ahead");
+    headline = objects.find((o) => o.id === path.object_id) || null;
+  } else if (objects.length) {
+    headline = objects[0];
+    setGuidance(describe(headline));
   } else {
     setGuidance("Path clear");
-    $("guidanceSub").textContent = "";
   }
+  const others = objects.filter((o) => o !== headline).slice(0, 3)
+    .map((o) => o.label + (o.distance_m !== null ? " " + o.distance_m.toFixed(1) + " m" : ""));
+  $("guidanceSub").textContent = others.length ? "Also: " + others.join(", ") : "";
+}
+
+function whereText(direction) {
+  if (direction === "ahead") return "ahead";
+  if (direction === "left" || direction === "right") return "on your " + direction;
+  return direction;                       // "slightly left" / "slightly right"
+}
+
+function describe(o) {
+  const dist = o.distance_m !== null ? " " + o.distance_m.toFixed(1) + " m" : "";
+  return cap(o.label) + dist + ", " + whereText(o.direction);
 }
 
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 const BOX_COLORS = { 3: "#e5735f", 2: "#e6af28", 1: "#ebdcc8" };
 
 function drawBoxes(objects) {
-  // The preview uses object-fit: cover (video is cropped to fill the box),
-  // so work out the same crop to place boxes correctly.
+  // The preview uses object-fit: contain (whole video visible, black bars
+  // around it), so work out where the picture sits to place boxes correctly.
   const cv = $("overlay");
   const rect = cv.getBoundingClientRect();
   const dpr = window.devicePixelRatio || 1;
@@ -195,7 +215,7 @@ function drawBoxes(objects) {
   ctx.clearRect(0, 0, rect.width, rect.height);
   const vw = video.videoWidth, vh = video.videoHeight;
   if (!vw || !vh) return;
-  const scale = Math.max(rect.width / vw, rect.height / vh);
+  const scale = Math.min(rect.width / vw, rect.height / vh);
   const dw = vw * scale, dh = vh * scale;
   const ox = (rect.width - dw) / 2, oy = (rect.height - dh) / 2;
   ctx.font = "600 13px system-ui, sans-serif";
@@ -207,7 +227,7 @@ function drawBoxes(objects) {
     ctx.lineWidth = o.visible ? 3 : 1.5;
     ctx.strokeStyle = color;
     ctx.strokeRect(x, y, w, h);
-    const label = o.label + " " + Math.round(o.conf * 100) + "%";
+    const label = o.label + (o.distance_m !== null ? " " + o.distance_m.toFixed(1) + " m" : "");
     const tw = ctx.measureText(label).width + 8;
     const ly = Math.max(0, y - 18);
     ctx.fillStyle = color;

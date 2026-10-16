@@ -108,7 +108,33 @@ def receive_frame():
 def get_stats():
     s = stats.summary()
     s["source"] = hub.source_name
+    s["mode"] = pipeline.get_mode()
+    s["depth_panel"] = pipeline.latest.get("depth") is not None
     return jsonify(s)
+
+
+@app.route("/api/mode", methods=["GET", "POST"])
+def mode():
+    """GET -> current mode. POST {"mode": "indoor"|"outdoor"} -> switch depth model."""
+    if request.method == "POST":
+        wanted = (request.get_json(silent=True) or {}).get("mode", "")
+        worker.submit(pipeline.set_mode, wanted).result()
+    return jsonify({"mode": pipeline.get_mode()})
+
+
+@app.route("/api/depth_at")
+def depth_at():
+    """Distance at one point of the latest frame (x, y from 0 to 1) - used by the
+    viewer's click-to-measure, handy for the tape-measure calibration."""
+    depth = pipeline.latest.get("depth")
+    if depth is None:
+        return jsonify({"ok": False, "error": "no depth yet"})
+    x = min(max(float(request.args.get("x", 0.5)), 0), 1)
+    y = min(max(float(request.args.get("y", 0.5)), 0), 1)
+    h, w = depth.shape
+    r, c = int(y * (h - 1)), int(x * (w - 1))
+    patch = depth[max(r - 2, 0):r + 3, max(c - 2, 0):c + 3]     # small 5x5 area, less noisy
+    return jsonify({"ok": True, "distance_m": round(float(patch.mean()), 2)})
 
 
 @app.route("/stream.mjpg")

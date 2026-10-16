@@ -16,13 +16,25 @@
     .stat { background:var(--brown); border-radius:10px; padding:10px 14px; }
     .stat .l { font-size:.75rem; text-transform:uppercase; color:var(--camel); letter-spacing:.5px; }
     .stat .v { font-size:1.5rem; font-weight:700; font-variant-numeric:tabular-nums; }
+    .video { position:relative; }
+    .video img { cursor:crosshair; }
+    #measure { position:absolute; pointer-events:none; background:rgba(43,29,20,.92); color:var(--gold);
+               border:2px solid var(--gold); border-radius:8px; padding:4px 10px; font-weight:800; display:none; }
+    .modes { display:flex; gap:8px; }
+    .modes button { flex:1; padding:10px; border-radius:10px; border:2px solid var(--camel); background:transparent;
+                    color:var(--cream); font-weight:700; cursor:pointer; }
+    .modes button.on { background:var(--gold); color:var(--espresso); border-color:var(--gold); }
+    .hint { font-size:.8rem; color:var(--camel); line-height:1.4; }
   </style>
 </head>
 <body>
   <header><h1>SmartNav — laptop viewer</h1><span id="src">source: –</span></header>
   <main>
-    <div class="video"><img src="/stream.mjpg" alt="Live camera feed from the phone"></div>
+    <div class="video"><img id="feed" src="/stream.mjpg" alt="Live camera feed and depth map"><div id="measure"></div></div>
     <aside>
+      <div class="modes"><button id="mIndoor">Indoor</button><button id="mOutdoor">Outdoor</button></div>
+      <div class="hint">Click anywhere on the picture to measure the distance there.<br>
+        Right panel: depth (bright = near). Green = floor, red = obstacle, + = nearest in your path.</div>
       <div class="stat"><div class="l">Frames / sec received</div><div class="v" id="fps">–</div></div>
       <div class="stat"><div class="l">Phone round trip (avg)</div><div class="v" id="rtt">–</div></div>
       <div class="stat"><div class="l">Laptop processing (avg)</div><div class="v" id="srv">–</div></div>
@@ -42,11 +54,36 @@
         document.getElementById("kb").textContent = fmt(s.upload_kb, " KB");
         document.getElementById("tot").textContent = s.total_frames;
         document.getElementById("age").textContent = fmt(s.last_frame_age_s, " s ago");
-        document.getElementById("src").textContent = "source: " + s.source;
+        document.getElementById("src").textContent = "source: " + s.source + " · mode: " + s.mode;
+        window.twoPanels = s.depth_panel;
       } catch (e) {}
       setTimeout(poll, 1000);
     }
     poll();
+
+    // click-to-measure (works on either panel)
+    const feed = document.getElementById("feed"), box = document.getElementById("measure");
+    feed.addEventListener("click", async (e) => {
+      const r = feed.getBoundingClientRect();
+      let x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height;
+      if (window.twoPanels) x = (x * 2) % 1;     // camera | depth side by side
+      const d = await (await fetch(`/api/depth_at?x=${x}&y=${y}`, { cache: "no-store" })).json();
+      box.textContent = d.ok ? d.distance_m.toFixed(2) + " m" : "no depth";
+      box.style.left = (e.clientX - r.left + 12) + "px";
+      box.style.top = (e.clientY - r.top - 12) + "px";
+      box.style.display = "block";
+    });
+
+    // indoor / outdoor switch
+    async function setMode(m) {
+      const res = await (await fetch("/api/mode", { method: m ? "POST" : "GET",
+        headers: { "Content-Type": "application/json" }, body: m ? JSON.stringify({ mode: m }) : undefined })).json();
+      document.getElementById("mIndoor").classList.toggle("on", res.mode === "indoor");
+      document.getElementById("mOutdoor").classList.toggle("on", res.mode === "outdoor");
+    }
+    document.getElementById("mIndoor").onclick = () => setMode("indoor");
+    document.getElementById("mOutdoor").onclick = () => setMode("outdoor");
+    setMode();
   </script>
 </body>
 </html>

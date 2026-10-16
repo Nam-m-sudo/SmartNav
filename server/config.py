@@ -57,15 +57,20 @@ SAVE_SESSION_LOG = True           # write logs/session_*.csv (latency numbers fo
 STATS_WINDOW = 60                 # how many recent frames the live averages use
 
 # ---------------------------------------------------------------------------
-# Part 2 - Object detection (YOLOv8n, ONNX)
+# Part 2 - Object detection (YOLOv8s by default, ONNX)
 # ---------------------------------------------------------------------------
 # Which YOLO file to use (must be in the models folder):
 #   "yolov8n.onnx" - nano:  fastest, good enough for most indoor scenes (default)
 #   "yolov8s.onnx" - small: noticeably more accurate (finds more, fewer mistakes),
 #                    about 2-3x slower. Make it with tools\export_yolo.py
 YOLO_MODEL = MODELS_DIR / os.environ.get("SMARTNAV_YOLO", "yolov8s.onnx")
-# CPU threads for the AI model. 0 = let ONNX Runtime decide (usually best).
-ONNX_THREADS = 0
+if not YOLO_MODEL.exists() and (MODELS_DIR / "yolov8n.onnx").exists():
+    YOLO_MODEL = MODELS_DIR / "yolov8n.onnx"      # fall back to nano if small isn't there
+# CPU threads for each AI model. 0 = let ONNX Runtime decide.
+# Run  python tools\\tune_speed.py  once - it measures your laptop and tells
+# you the best values to put here.
+YOLO_THREADS = 4
+DEPTH_THREADS = 6
 
 # Minimum confidence for a detection to count at all. Lower = catches more
 # (safer for a blind user) but more false alarms. Per-class overrides below.
@@ -116,3 +121,65 @@ DIRECTION_ZONES = [
     (0.35, "left"), (0.45, "slightly left"), (0.55, "ahead"),
     (0.65, "slightly right"), (1.01, "right"),
 ]
+
+# ---------------------------------------------------------------------------
+# Part 3 - Depth (Depth Anything V2 metric, ViT-Small, ONNX)
+# ---------------------------------------------------------------------------
+DEPTH_ENABLED = True
+# "indoor" (Hypersim model, up to 20 m) or "outdoor" (Virtual KITTI model, up to 80 m)
+DEPTH_MODE = os.environ.get("SMARTNAV_MODE", "indoor")
+DEPTH_MODELS = {
+    "indoor": MODELS_DIR / "depth_indoor.onnx",
+    "outdoor": MODELS_DIR / "depth_outdoor.onnx",
+}
+# AUTO-CALIBRATION (recommended): the model gets the overall SIZE of the scene
+# wrong on a phone camera (testing on room photos: everything ~1.6x too far).
+# But we KNOW how high the phone is held, so the floor acts as a ruler:
+#   real scale = PHONE_HEIGHT_M / (floor distance the model sees below the camera)
+AUTO_SCALE_FROM_FLOOR = True
+PHONE_HEIGHT_M = 1.30         # floor -> phone height while walking (measure yours!)
+SCALE_SMOOTHING = 0.15        # how fast the auto-scale adapts (small = steady)
+SCALE_LIMITS = (0.3, 2.5)     # never trust a correction outside this range
+
+# Manual multiplier, used as the starting value (and as the only correction
+# when AUTO_SCALE_FROM_FLOOR = False). Tape-measure test: app says 2.4 m,
+# real 2.0 m -> 2.0 / 2.4 = 0.83
+DEPTH_SCALE = {"indoor": 0.6, "outdoor": 1.0}
+
+# Run YOLO and depth at the same time? Only faster if their thread counts are
+# split so they don't fight over the CPU (tools\\tune_speed.py decides).
+RUN_MODELS_IN_PARALLEL = True
+
+# Object distance = this percentile of the depth pixels inside its box
+# (low = nearest part of the object, ignores the wall behind it)
+OBJECT_DEPTH_PERCENTILE = 25
+DISTANCE_SMOOTHING = 0.4      # 0-1, how fast a tracked object's distance follows new readings
+
+# Camera geometry (used to find the floor). Phone main camera, 16:9 video:
+CAMERA_FOV_LONG_DEG = 65.0    # field of view along the LONG side of the picture
+# (when the floor can't be seen, PHONE_HEIGHT_M and a level phone are assumed)
+
+# Floor finding (RANSAC plane fit)
+GEOMETRY_STEP = 4             # use every 4th depth pixel (speed)
+FLOOR_SEARCH_FRACTION = 0.5   # look for the floor in the lower half of the picture
+FLOOR_MAX_RANGE_M = 6.0
+FLOOR_MAX_TILT_DEG = 40       # floor normal may tilt this much (phone pointing down)
+FLOOR_INLIER_M = 0.05         # points within 5 cm of the plane count as floor
+FLOOR_MIN_INLIER_FRACTION = 0.15   # narrow corridors show only a strip of floor
+FLOOR_MIN_POINTS = 60
+FLOOR_RANSAC_ITERS = 80
+FLOOR_SMOOTHING = 0.3
+
+# What counts as an obstacle
+OBSTACLE_MIN_HEIGHT_M = 0.12  # sticks up at least 12 cm from the floor (a bottle, a step)
+OBSTACLE_MAX_HEIGHT_M = 2.0   # ignore the ceiling, fans, things above your head
+OBSTACLE_RANGE_M = 6.0        # ignore anything further than this
+PATH_HALF_WIDTH_M = 0.35      # your walking corridor = 70 cm wide
+MIN_OBSTACLE_POINTS = 6       # ignore tiny specks of noise
+
+# Direction slices for the planner (Part 4)
+SECTOR_COUNT = 7
+SECTOR_SPAN_DEG = 70
+
+# Viewer colouring
+DEPTH_VIEW_MAX_M = 6.0

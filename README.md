@@ -12,7 +12,10 @@ Laptop = brain (YOLO + Depth Anything + path planner + maps).
 | `server/pipeline.py` | Frame in → guidance out (AI is added here part by part) |
 | `server/detection.py` | YOLO object detection (ONNX Runtime) |
 | `server/tracker.py` | Keeps object IDs steady between frames, removes flicker |
+| `server/depth.py` | Depth Anything V2 metric depth (distance of every pixel, in metres) |
+| `server/geometry.py` | Finds the floor and anything sticking up from it (unknown obstacles) |
 | `tools/export_yolo.py` | Makes other YOLO sizes (e.g. yolov8s) as .onnx |
+| `tools/export_depth.py` | Converts a Depth Anything .pth into .onnx (indoor / outdoor) |
 | `server/camera_sources.py` | Phone / webcam / WiFi-camera input (swappable) |
 | `server/stats.py` | FPS + delay numbers, saved to `logs/` as CSV |
 | `server/certs.py` | Makes the HTTPS certificate the phone needs |
@@ -51,12 +54,13 @@ start_server.bat
 (`SMARTNAV_CAMERA_URL=0` uses the laptop webcam.)
 
 ## Choosing the YOLO model
-Default is `yolov8n.onnx` (fastest). For more accuracy, create `yolov8s.onnx` (see `models/README.md`) and before starting:
-```
-set SMARTNAV_YOLO=yolov8s.onnx
-start_server.bat
-```
+Default is `yolov8s.onnx` (more accurate, chosen from the room-photo benchmark); if it is missing the server falls back to `yolov8n.onnx`. Change `YOLO_MODEL` in `server/config.py` to force one.
 Compare speed and accuracy on your laptop with `python tests\benchmark_yolo.py`.
+
+## Indoor / outdoor depth
+Default mode is indoor. Switch live with the **Indoor / Outdoor** buttons on the laptop viewer, or set `DEPTH_MODE` in `server/config.py`.
+Check distances on photos without the phone: `python tests\benchmark_depth.py C:\path\to\photos`
+Calibrate: on the viewer, click on an object whose real distance you measured; if it's off, set `DEPTH_SCALE` in config.
 
 ## Self-test without the phone
 With the server running, in a second Command Prompt:
@@ -68,7 +72,7 @@ python tests\check_server.py
 ## Progress
 - [x] Part 1 — Foundation: phone ↔ laptop streaming, HTTPS, latency stats
 - [x] Part 2 — YOLO detection + tracking (boxes on phone and viewer)
-- [ ] Part 3 — Depth Anything distance
+- [x] Part 3 — Depth Anything distance + floor / unknown-obstacle detection
 - [ ] Part 4 — Free-space planner
 - [ ] Part 5 — Voice + indoor app
 - [ ] Part 6 — Outdoor route setup
