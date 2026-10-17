@@ -150,12 +150,12 @@ SCALE_SMOOTHING = 0.15        # how fast the auto-scale adapts (small = steady)
 # A "floor" whose correction falls outside this range is NOT the floor (e.g. a
 # desk top or bed seen from close up gave x1.55) -> ignored, last good value kept.
 # Range from testing on your house: real floors needed x0.41 - x0.65 indoors.
-SCALE_LIMITS = {"indoor": (0.30, 0.80), "outdoor": (0.30, 2.50)}
+SCALE_LIMITS = {"indoor": (0.30, 0.80), "outdoor": (0.15, 0.60)}   # outdoor (VKITTI car-camera model) measured 0.22-0.28 on a phone
 
 # Manual multiplier, used as the starting value (and as the only correction
 # when AUTO_SCALE_FROM_FLOOR = False). Tape-measure test: app says 2.4 m,
 # real 2.0 m -> 2.0 / 2.4 = 0.83
-DEPTH_SCALE = {"indoor": 0.47, "outdoor": 1.0}   # indoor: average of the tape-photo tests
+DEPTH_SCALE = {"indoor": 0.47, "outdoor": 0.25}   # indoor: average of the tape-photo tests
 
 # Run YOLO and depth at the same time? Only faster if their thread counts are
 # split so they don't fight over the CPU (tools\\tune_speed.py decides).
@@ -238,3 +238,18 @@ NARROW_MIN_CLEAR_M = 1.5         # remember "go left/right" this long once the g
 # because the phone does the talking. These are the server-side bits.
 LISTEN_WAIT_S = 2.5          # how long /api/latest waits for a new result (long-poll)
 OPENCV_FRAME_MAX_SIDE = PHONE_FRAME_MAX_SIDE   # shrink WiFi-camera frames like phone frames
+
+# ---------------------------------------------------------------------------
+# Part 6 - Outdoor route setup (OpenRouteService)
+# ---------------------------------------------------------------------------
+ORS_KEY_FILE = ROOT_DIR / "ors_key.txt"     # your OpenRouteService key (never committed)
+PLACES_FILE = ROOT_DIR / "data" / "places.json"   # saved places ("Main gate", "Library"...)
+ORS_TIMEOUT_S = 10
+ORS_COUNTRY = "IN"            # search only inside India
+SEARCH_RADIUS_KM = 15         # search places within this distance of you (walking range + margin)
+ROUTE_SNAP_RADIUS_M = 350     # how far from a footpath your GPS point may be
+ARRIVED_RADIUS_M = 15         # closer than this = "you are already there"
+GPS_MAX_ACCURACY_M = 40       # don't plan a route from a GPS fix worse than this
+DIRECT_MAX_M = 300            # place closer than this AND the map route is a big detour ->
+DETOUR_FACTOR = 2.5           #   guide straight towards it (paths inside campuses/complexes are often not on the map)
+WALK_MAX_KM = 3.0             # search results farther than this are never auto-chosen

@@ -52,15 +52,26 @@ _get_depth_model(_mode)
 print("[pipeline] ready")
 
 
+def _model_mode(mode):
+    """Which depth model really runs: outdoor if its file exists, else indoor
+    (never run WITHOUT depth - that would switch obstacle warnings off)."""
+    if mode != "indoor" and _get_depth_model(mode) is None:
+        return "indoor"
+    return mode
+
+
 def set_mode(mode):
-    """Switch indoor/outdoor depth model at run time."""
+    """Switch indoor/outdoor at run time."""
     global _mode
     if mode in config.DEPTH_MODELS and mode != _mode:
         _mode = mode
-        _floor.mode = mode
+        _floor.mode = _model_mode(mode)
         _floor.reset()
-        _get_depth_model(mode)
     return _mode
+
+
+def depth_model_in_use():
+    return _model_mode(_mode)
 
 
 def get_mode():
@@ -84,7 +95,7 @@ def process(frame, want_display=True):
     _last_frame_time = now
 
     # --- run YOLO and depth (at the same time if enabled) -------------------
-    depth_model = _get_depth_model(_mode)
+    depth_model = _get_depth_model(_model_mode(_mode))
     timing = {}
     if depth_model and config.RUN_MODELS_IN_PARALLEL:
         f_det = _pool.submit(_detector.detect, frame)

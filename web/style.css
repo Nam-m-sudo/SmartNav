@@ -111,4 +111,41 @@ main { flex: 1; display: flex; flex-direction: column; gap: 14px; padding: 14px 
 .hint { font-size: .85rem; color: var(--camel); margin: 10px 0 0; line-height: 1.4; }
 .panel .small-btn { display: block; margin: 4px auto 0; }
 
+/* Part 6 - indoor/outdoor tabs + outdoor panel */
+.modes { display: grid; grid-template-columns: 1fr 1fr; gap: 0; background: var(--brown); padding: 0 16px 10px; }
+.modes button {
+  min-height: 46px; border: 2px solid var(--camel); background: transparent; color: var(--cream);
+  font-size: 1.1rem; font-weight: 800;
+}
+.modes button:first-child { border-radius: 12px 0 0 12px; }
+.modes button:last-child { border-radius: 0 12px 12px 0; }
+.modes button.on { background: var(--gold); border-color: var(--gold); color: var(--espresso); }
+.outdoor { display: flex; flex-direction: column; gap: 10px; }
+.gps-row { display: flex; justify-content: space-between; gap: 8px; font-size: .95rem; color: var(--camel); flex-wrap: wrap; }
+.route-text { color: var(--cream); font-weight: 700; }
+.map { height: 34vh; min-height: 200px; border-radius: 14px; border: 2px solid var(--brown); }
+.where-btn { min-height: 13vh; font-size: 1.6rem; background: #3a281d; }
+.search-row { display: flex; gap: 8px; }
+.search-row input {
+  flex: 1; min-width: 0; min-height: 48px; border-radius: 12px; border: 2px solid var(--camel);
+  background: #3a281d; color: var(--cream); font-size: 1.05rem; padding: 0 12px;
+}
+.small-btn.wide { width: 100%; align-self: stretch; }
+.results { display: flex; flex-direction: column; gap: 6px; }
+.results:empty { display: none; }
+.result {
+  display: flex; justify-content: space-between; align-items: center; gap: 8px; text-align: left;
+  min-height: 48px; padding: 8px 12px; border-radius: 12px; border: 2px solid var(--camel);
+  background: transparent; color: var(--cream); font-size: 1rem; width: 100%;
+}
+.result .dist { color: var(--camel); white-space: nowrap; font-size: .9rem; }
+.result.saved { border-color: var(--gold); }
+.result-row { display: flex; gap: 6px; }
+.result-row .result { flex: 1; }
+.del-btn { min-width: 48px; border-radius: 12px; border: 2px solid var(--bad); background: transparent; color: var(--bad); font-size: 1.1rem; }
+.steps { margin: 0; padding-left: 22px; line-height: 1.5; }
+.steps li.now { color: var(--gold); font-weight: 700; }
+
+body.outdoor-mode .preview { height: 26vh; min-height: 170px; }
+
 [hidden] { display: none !important; }

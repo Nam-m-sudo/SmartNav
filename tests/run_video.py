@@ -29,12 +29,14 @@ ap = argparse.ArgumentParser()
 ap.add_argument("path")
 ap.add_argument("--fps", type=float, default=3.0)
 ap.add_argument("--quiet", action="store_true")
+ap.add_argument("--mode", choices=["indoor", "outdoor"], default="indoor")
 args = ap.parse_args()
+pipeline.set_mode(args.mode)
 
 src = Path(args.path)
 videos = sorted(p for p in src.iterdir() if p.suffix.lower() in (".mp4", ".mov", ".avi")) if src.is_dir() else [src]
-out_dir = ROOT / "tests" / "output"
-out_dir.mkdir(exist_ok=True)
+out_dir = ROOT / "tests" / "output" / args.mode
+out_dir.mkdir(parents=True, exist_ok=True)
 
 for vid in videos:
     cap = cv2.VideoCapture(str(vid))

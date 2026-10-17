@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from flask import Flask, Response, jsonify, request, send_from_directory  # noqa: E402
 
 import config            # noqa: E402
+import routing           # noqa: E402
 import pipeline          # noqa: E402
 from camera_sources import FrameHub, OpenCVSource, ResultBoard, decode_jpeg  # noqa: E402
 from stats import Stats  # noqa: E402
@@ -130,6 +131,82 @@ def latest_result():
     })
 
 
+# ---------------------------------------------------------------------------
+# Part 6 - outdoor: places, search, route
+# ---------------------------------------------------------------------------
+current_route = {"route": None}          # the route being walked (Part 7 follows it)
+
+
+def _err(e, code=400):
+    return jsonify({"ok": False, "error": str(e)}), code
+
+
+def _f(v):
+    try:
+        return float(v) if v not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
+
+
+@app.route("/api/outdoor/status")
+def outdoor_status():
+    return jsonify({"ok": True, "has_key": routing.has_key(),
+                    "outdoor_depth": config.DEPTH_MODELS["outdoor"].exists(),
+                    "gps_max_accuracy_m": config.GPS_MAX_ACCURACY_M,
+                    "walk_max_m": config.WALK_MAX_KM * 1000,
+                    "route": current_route["route"]})
+
+
+@app.route("/api/places", methods=["GET", "POST"])
+def places():
+    if request.method == "POST":
+        b = request.get_json(silent=True) or {}
+        try:
+            name = routing.save_place(b.get("name", ""), float(b["lat"]), float(b["lon"]), _f(b.get("accuracy")))
+        except (KeyError, ValueError):
+            return _err("lat/lon missing")
+        except routing.RoutingError as e:
+            return _err(e)
+        return jsonify({"ok": True, "name": name})
+    return jsonify({"ok": True, "places": routing.list_places(_f(request.args.get("lat")),
+                                                            _f(request.args.get("lon")))})
+
+
+@app.route("/api/places/<path:name>", methods=["DELETE"])
+def delete_place(name):
+    return jsonify({"ok": routing.delete_place(name)})
+
+
+@app.route("/api/find")
+def find():
+    """?q=library&lat=..&lon=..  -> saved places first, then map search results"""
+    q = request.args.get("q", "")
+    try:
+        res = routing.find_destination(q, _f(request.args.get("lat")), _f(request.args.get("lon")))
+    except routing.RoutingError as e:
+        return _err(e, 502)
+    return jsonify({"ok": True, "query": routing.clean_name(q), "results": res})
+
+
+@app.route("/api/route", methods=["POST", "DELETE"])
+def route():
+    """POST {from:{lat,lon}, to:{lat,lon,name}} -> walking route with steps"""
+    if request.method == "DELETE":
+        current_route["route"] = None
+        return jsonify({"ok": True})
+    b = request.get_json(silent=True) or {}
+    try:
+        fr, to = b["from"], b["to"]
+        r = routing.walking_route(float(fr["lat"]), float(fr["lon"]), float(to["lat"]), float(to["lon"]),
+                                  to.get("name") or "your destination")
+    except (KeyError, TypeError, ValueError):
+        return _err("from / to missing")
+    except routing.RoutingError as e:
+        return _err(e, 502)
+    current_route["route"] = r
+    return jsonify({"ok": True, "route": r})
+
+
 @app.route("/api/stats")
 def get_stats():
     s = stats.summary()
@@ -145,7 +222,7 @@ def mode():
     if request.method == "POST":
         wanted = (request.get_json(silent=True) or {}).get("mode", "")
         worker.submit(pipeline.set_mode, wanted).result()
-    return jsonify({"mode": pipeline.get_mode()})
+    return jsonify({"mode": pipeline.get_mode(), "depth_model": pipeline.depth_model_in_use()})
 
 
 @app.route("/api/depth_at")
@@ -214,6 +291,8 @@ def main():
     print(f"  LAPTOP viewer  : {scheme}://localhost:{config.PORT}/viewer")
     if config.USE_HTTPS:
         print("  (first time: browser warns 'not private' -> Advanced -> Proceed)")
+    print(f"  Outdoor routes : {'key found' if routing.has_key() else 'NO KEY - put it in ors_key.txt'}"
+          f" | outdoor depth model: {'yes' if config.DEPTH_MODELS['outdoor'].exists() else 'not yet (indoor used)'}")
     print("  Press Ctrl+C to stop")
     print(line)
 

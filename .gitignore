@@ -15,3 +15,7 @@ logs/*
 
 # Test output pictures
 tests/output/
+
+# Personal: API key and saved places
+ors_key.txt
+data/

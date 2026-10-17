@@ -15,6 +15,11 @@
     <span id="conn" class="pill pill-off" aria-live="polite">Not started</span>
   </header>
 
+  <nav class="modes" role="tablist" aria-label="Mode">
+    <button id="tabIndoor" role="tab" class="on" aria-selected="true">Indoor</button>
+    <button id="tabOutdoor" role="tab" aria-selected="false">Outdoor</button>
+  </nav>
+
   <main>
     <!-- Live camera preview (for sighted helpers / the demo audience) -->
     <section class="preview" aria-hidden="true">
@@ -29,6 +34,31 @@
       <span id="guidanceText" class="guidance-text">Tap Start</span>
       <span id="guidanceSub" class="guidance-sub"></span>
     </button>
+
+    <!-- Part 6: outdoor - where to go -->
+    <section id="outdoor" class="outdoor" hidden aria-label="Outdoor route">
+      <div class="gps-row"><span id="gpsText">GPS: off</span><span id="routeText" class="route-text"></span></div>
+      <div id="map" class="map" hidden></div>
+      <button id="whereBtn" class="mid-btn where-btn" aria-label="Where to? Tap and say your destination">🎤 Where to?</button>
+      <div class="search-row">
+        <input id="destInput" type="text" placeholder="Type a place (e.g. Main gate)" aria-label="Destination"
+               autocomplete="off" enterkeyhint="search">
+        <button id="searchBtn" class="small-btn">Search</button>
+      </div>
+      <div id="results" class="results" aria-live="polite"></div>
+      <div class="two-btns">
+        <button id="savePlaceBtn" class="small-btn wide">📍 Save this place</button>
+        <button id="clearRouteBtn" class="small-btn wide">Clear route</button>
+      </div>
+      <details class="panel" id="placesPanel">
+        <summary>Saved places</summary>
+        <div id="placesList" class="results"></div>
+      </details>
+      <details class="panel" id="stepsPanel" hidden>
+        <summary>Route steps</summary>
+        <ol id="stepsList" class="steps"></ol>
+      </details>
+    </section>
 
     <!-- One huge button: easy to hit without seeing it -->
     <button id="startBtn" class="big-btn" aria-label="Start navigation">Start</button>
@@ -93,5 +123,6 @@
 
   <script src="/web/voice.js"></script>
   <script src="/web/app.js"></script>
+  <script src="/web/outdoor.js"></script>
 </body>
 </html>

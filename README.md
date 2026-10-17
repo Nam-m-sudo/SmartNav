@@ -18,6 +18,8 @@ Laptop = brain (YOLO + Depth Anything + path planner + maps).
 | `tools/tune_speed.py` | Finds the fastest thread settings for your laptop |
 | `tools/export_yolo.py` | Makes other YOLO sizes (e.g. yolov8s) as .onnx |
 | `tools/export_depth.py` | Converts a Depth Anything .pth into .onnx (indoor / outdoor) |
+| `server/routing.py` | Outdoor: saved places, place search and walking routes (OpenRouteService) |
+| `web/outdoor.js` | Outdoor screen: GPS, "Where to?", saved places, route map |
 | `web/voice.js` | Voice rules: when to speak, repeats, what interrupts what |
 | `server/camera_sources.py` | Phone / webcam / WiFi-camera input (swappable) |
 | `server/stats.py` | FPS + delay numbers, saved to `logs/` as CSV |
@@ -82,7 +84,8 @@ Calibrate: on the viewer, click on an object whose real distance you measured; i
 
 ## Test on recorded videos (no phone needed)
 ```
-python tests\run_video.py C:\path\to\video_or_folder
+python tests\run_video.py C:\path\to\video_or_folder              (indoor depth model)
+python tests\run_video.py C:\path\to\video_or_folder --mode outdoor (outdoor depth model)
 ```
 Saves `tests\output\<name>_guided.mp4` (camera + depth + instruction) and prints a timeline of instructions.
 
@@ -93,12 +96,24 @@ venv\Scripts\activate
 python tests\check_server.py
 ```
 
+## Outdoor routes (Part 6)
+1. Put your OpenRouteService key in **`ors_key.txt`** in this folder (one line, nothing else). It is in `.gitignore`, so it never goes to Git.
+2. Check it works: `python tests\check_ors.py`
+3. On the phone tap **Outdoor**, allow **Location**, then:
+   - **🎤 Where to?** and say a place ("Main gate"), or type it and tap **Search**
+   - **📍 Save this place**: stand at a spot, type or say a name. Saved places are found first, even with small speech mistakes.
+   - The route is spoken (distance, minutes, first step) and drawn on the map.
+- Saved places are stored in `data\places.json` (not in Git).
+- Walking outside, away from the laptop: run `start_tunnel.bat`, then open the trycloudflare link on the phone using mobile data.
+- GPS needs open sky. Indoors or next to tall buildings it can be 20–50 m off.
+- Outdoor depth model: until `models\depth_outdoor.onnx` exists, Outdoor mode keeps using the indoor depth model, so obstacle warnings stay on.
+
 ## Progress
 - [x] Part 1 — Foundation: phone ↔ laptop streaming, HTTPS, latency stats
 - [x] Part 2 — YOLO detection + tracking (boxes on phone and viewer)
 - [x] Part 3 — Depth Anything distance + floor / unknown-obstacle detection
 - [x] Part 4 — Free-space planner (keep going / slightly left-right / turn / stop / steps)
 - [x] Part 5 — Voice guidance, finished phone app, glasses (listen-only) mode
-- [ ] Part 6 — Outdoor route setup
+- [x] Part 6 — Outdoor route setup (OpenRouteService, saved places, voice destination, map)
 - [ ] Part 7 — Outdoor navigation
 - [ ] Part 8 — Testing & polish
