@@ -18,6 +18,7 @@ Laptop = brain (YOLO + Depth Anything + path planner + maps).
 | `tools/tune_speed.py` | Finds the fastest thread settings for your laptop |
 | `tools/export_yolo.py` | Makes other YOLO sizes (e.g. yolov8s) as .onnx |
 | `tools/export_depth.py` | Converts a Depth Anything .pth into .onnx (indoor / outdoor) |
+| `web/voice.js` | Voice rules: when to speak, repeats, what interrupts what |
 | `server/camera_sources.py` | Phone / webcam / WiFi-camera input (swappable) |
 | `server/stats.py` | FPS + delay numbers, saved to `logs/` as CSV |
 | `server/certs.py` | Makes the HTTPS certificate the phone needs |
@@ -46,14 +47,29 @@ First visit shows "connection not private" because the certificate is self-made:
 - **Easiest:** turn on the phone's **hotspot**, connect the laptop to it, restart the server and open the new address it prints.
 - **Or tunnel:** install once with `winget install --id Cloudflare.cloudflared`, run `start_tunnel.bat`, and open the `https://….trycloudflare.com` link it prints. The link changes every time.
 
-### Using a different camera (e.g. the WiFi glasses camera later)
+### Glasses mode: another camera is the eyes, the phone only listens
 In Command Prompt before starting:
 ```
 set SMARTNAV_SOURCE=opencv
 set SMARTNAV_CAMERA_URL=http://192.168.1.50:8080/video
 start_server.bat
 ```
-(`SMARTNAV_CAMERA_URL=0` uses the laptop webcam.)
+- `SMARTNAV_CAMERA_URL=0` uses the laptop webcam.
+- A video file path (e.g. `C:\Videos\V2_Around_Chair_left.mp4`) plays it at real speed in a loop, good for demos.
+- Android "IP Webcam" app: its `http://<phone-ip>:8080/video` address works like the future WiFi glasses camera.
+
+Open the phone page as usual. It shows **Glasses camera** at the top, sends no pictures, and just speaks.
+(Force it either way with `?listen=1` or `?listen=0` after the address.)
+
+## Using the phone app (Part 5)
+- **Start / Stop**: the big button. Guidance is spoken automatically.
+- **Repeat** (or tap the instruction box): says the last instruction again.
+- **What's around?**: lists what is seen, with distance and side.
+- **Voice settings**: on/off, speed, Full or Short words, "Keep going" reminder, beep before Stop. Saved on the phone.
+- iPhone: switch Silent mode off, or the voice may not play.
+
+Voice rules: "Stop" cuts in at once, with a beep, and repeats every 2.5 s. A turn is said once and repeated every 5 s, or sooner if the obstacle gets 0.6 m closer. "Keep going" is said once when the path clears, then as a reminder every 15 s.
+Check the rules on the laptop: `node tests\test_voice.js` (needs Node.js; optional).
 
 ## Choosing the YOLO model
 Default is `yolov8s.onnx` (more accurate, chosen from the room-photo benchmark); if it is missing the server falls back to `yolov8n.onnx`. Change `YOLO_MODEL` in `server/config.py` to force one.
@@ -82,7 +98,7 @@ python tests\check_server.py
 - [x] Part 2 — YOLO detection + tracking (boxes on phone and viewer)
 - [x] Part 3 — Depth Anything distance + floor / unknown-obstacle detection
 - [x] Part 4 — Free-space planner (keep going / slightly left-right / turn / stop / steps)
-- [ ] Part 5 — Voice + indoor app
+- [x] Part 5 — Voice guidance, finished phone app, glasses (listen-only) mode
 - [ ] Part 6 — Outdoor route setup
 - [ ] Part 7 — Outdoor navigation
 - [ ] Part 8 — Testing & polish

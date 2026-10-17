@@ -159,7 +159,14 @@ class Planner:
         """Don't flip-flop: confirm changes, except danger which is instant."""
         now = time.time()
         changed = False
-        if self.current is None or g["urgency"] == DANGER and self.current["command"] != g["command"]:
+        # Danger is instant when it STARTS. Once already stopped, a change of
+        # stop-direction (Stop. Turn left <-> Stop. Turn right) must be confirmed
+        # like any other change - otherwise it flip-flops at close range.
+        entering_danger = (g["urgency"] == DANGER and self.current is not None
+                           and self.current["urgency"] < DANGER)
+        new_hazard = g["command"] in ("stop_drop", "stop_step_up") and self.current is not None \
+            and self.current["command"] != g["command"]
+        if self.current is None or entering_danger or new_hazard:
             self._accept(g, now)
             changed = True
         elif g["command"] == self.current["command"]:

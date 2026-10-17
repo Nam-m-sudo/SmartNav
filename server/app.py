@@ -20,18 +20,20 @@ from flask import Flask, Response, jsonify, request, send_from_directory  # noqa
 
 import config            # noqa: E402
 import pipeline          # noqa: E402
-from camera_sources import FrameHub, OpenCVSource, decode_jpeg  # noqa: E402
+from camera_sources import FrameHub, OpenCVSource, ResultBoard, decode_jpeg  # noqa: E402
 from stats import Stats  # noqa: E402
 
 app = Flask(__name__, static_folder=None)
 app.config["MAX_CONTENT_LENGTH"] = config.MAX_UPLOAD_BYTES
 
 hub = FrameHub()
+board = ResultBoard()        # newest result, for listen-only phones (glasses mode)
 stats = Stats()
 # ONE permanent worker thread does all the processing:
 #  - only one frame is processed at a time (the AI models share the CPU)
 #  - the same thread is reused, so OpenCV / the AI models do not pay a
 #    start-up cost on every request (that cost ~30 ms per new thread).
+camera = None                # OpenCVSource when a WiFi/USB camera is used
 worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pipeline")
 
 
@@ -48,6 +50,7 @@ def handle_frame(frame, source_name, upload_bytes=0, round_trip_ms=None):
     h, w = frame.shape[:2]
     stats.record(frame_id, source_name, w, h, upload_bytes, server_ms, round_trip_ms)
     result.update({"frame_id": frame_id, "server_ms": round(server_ms, 1)})
+    board.publish(result)
     return result
 
 
@@ -85,6 +88,11 @@ def phone_config():
     return jsonify({
         "frame_max_side": config.PHONE_FRAME_MAX_SIDE,
         "jpeg_quality": config.PHONE_JPEG_QUALITY,
+        # "phone"  -> the phone sends its camera AND speaks
+        # "opencv" -> another camera (WiFi glasses / IP Webcam / webcam) is the eyes;
+        #             the phone only LISTENS and speaks
+        "camera_source": config.CAMERA_SOURCE,
+        "mode": pipeline.get_mode(),
     })
 
 
@@ -102,6 +110,24 @@ def receive_frame():
     result = handle_frame(frame, "phone", len(data), rtt)
     result["ok"] = True
     return jsonify(result)
+
+
+@app.route("/api/latest")
+def latest_result():
+    """Listen-only phones: GET /api/latest?after=<seq>.  Waits up to
+    LISTEN_WAIT_S for a result newer than <seq>, then returns it."""
+    try:
+        after = int(request.args.get("after", 0))
+    except ValueError:
+        after = 0
+    seq, result, t = board.wait_newer(after, config.LISTEN_WAIT_S)
+    return jsonify({
+        "ok": True,
+        "seq": seq,
+        "age_s": round(time.time() - t, 2) if t else None,
+        "camera_connected": camera.connected if camera else True,
+        "result": result if seq > after else None,
+    })
 
 
 @app.route("/api/stats")
@@ -163,8 +189,11 @@ def main():
     # Hide the per-request log lines (there would be several every second)
     logging.getLogger("werkzeug").setLevel(logging.WARNING)
 
+    global camera
     if config.CAMERA_SOURCE == "opencv":
-        OpenCVSource(config.CAMERA_URL, lambda f: handle_frame(f, "opencv")).start()
+        camera = OpenCVSource(config.CAMERA_URL, lambda f: handle_frame(f, "opencv"),
+                              max_side=config.OPENCV_FRAME_MAX_SIDE)
+        camera.start()
 
     scheme = "https" if config.USE_HTTPS else "http"
     ssl_context = None
@@ -179,7 +208,8 @@ def main():
     line = "=" * 64
     print(line)
     print("  SmartNav server is running")
-    print(f"  Camera source : {config.CAMERA_SOURCE}")
+    print(f"  Camera source : {config.CAMERA_SOURCE}"
+          + (f"  ({config.CAMERA_URL})  -> phone only LISTENS" if config.CAMERA_SOURCE == "opencv" else ""))
     print(f"  PHONE  -> open : {scheme}://{ip}:{config.PORT}")
     print(f"  LAPTOP viewer  : {scheme}://localhost:{config.PORT}/viewer")
     if config.USE_HTTPS:

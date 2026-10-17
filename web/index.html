@@ -11,6 +11,7 @@
 <body>
   <header class="topbar">
     <span class="brand">SmartNav</span>
+    <span id="camChip" class="chip">Phone camera</span>
     <span id="conn" class="pill pill-off" aria-live="polite">Not started</span>
   </header>
 
@@ -18,34 +19,79 @@
     <!-- Live camera preview (for sighted helpers / the demo audience) -->
     <section class="preview" aria-hidden="true">
       <video id="video" playsinline muted autoplay></video>
+      <img id="glassesFeed" alt="" hidden>
       <canvas id="overlay"></canvas>
       <div id="previewHint" class="preview-hint">Camera preview appears here</div>
     </section>
 
-    <!-- What the system is telling the user right now -->
-    <section class="guidance" aria-live="assertive">
-      <div id="guidanceText" class="guidance-text">Tap Start</div>
-      <div id="guidanceSub" class="guidance-sub"></div>
-    </section>
+    <!-- What the system is telling the user right now. Tap = say it again. -->
+    <button id="guidanceBox" class="guidance" aria-live="off" aria-label="Current instruction. Tap to repeat.">
+      <span id="guidanceText" class="guidance-text">Tap Start</span>
+      <span id="guidanceSub" class="guidance-sub"></span>
+    </button>
 
     <!-- One huge button: easy to hit without seeing it -->
     <button id="startBtn" class="big-btn" aria-label="Start navigation">Start</button>
 
-    <section class="stats" aria-label="Performance">
-      <div><span class="label">Updates / sec</span><span id="sFps">–</span></div>
-      <div><span class="label">Total delay</span><span id="sRtt">–</span></div>
-      <div><span class="label">Laptop time</span><span id="sServer">–</span></div>
-      <div><span class="label">Frame size</span><span id="sSize">–</span></div>
-      <div><span class="label">YOLO time</span><span id="sYolo">–</span></div>
-      <div><span class="label">Depth time</span><span id="sDepth">–</span></div>
-      <div><span class="label">Objects</span><span id="sObj">–</span></div>
-      <div><span class="label">Floor</span><span id="sFloor">–</span></div>
-    </section>
+    <div class="two-btns">
+      <button id="repeatBtn" class="mid-btn" aria-label="Repeat last instruction">Repeat</button>
+      <button id="aroundBtn" class="mid-btn" aria-label="What is around me">What's around?</button>
+    </div>
 
-    <button id="voiceTestBtn" class="small-btn">Test voice</button>
+    <details class="panel" id="settingsPanel">
+      <summary>Voice settings</summary>
+      <div class="setting">
+        <span class="label">Voice</span>
+        <div class="seg" data-key="enabled">
+          <button data-v="true">On</button><button data-v="false">Off</button>
+        </div>
+      </div>
+      <div class="setting">
+        <span class="label">Speed</span>
+        <div class="seg" data-key="rate">
+          <button data-v="0.9">Slow</button><button data-v="1.05">Normal</button><button data-v="1.3">Fast</button>
+        </div>
+      </div>
+      <div class="setting">
+        <span class="label">Words</span>
+        <div class="seg" data-key="detail">
+          <button data-v="full">Full</button><button data-v="short">Short</button>
+        </div>
+      </div>
+      <div class="setting">
+        <span class="label">"Keep going" reminder</span>
+        <div class="seg" data-key="reassureS">
+          <button data-v="0">Off</button><button data-v="15">15 s</button><button data-v="30">30 s</button>
+        </div>
+      </div>
+      <div class="setting">
+        <span class="label">Beep before "Stop"</span>
+        <div class="seg" data-key="beeps">
+          <button data-v="true">On</button><button data-v="false">Off</button>
+        </div>
+      </div>
+      <button id="voiceTestBtn" class="small-btn">Test voice</button>
+      <p class="hint">iPhone: switch off Silent mode (side switch) or the voice may not play.</p>
+    </details>
+
+    <details class="panel">
+      <summary>Performance</summary>
+      <section class="stats" aria-label="Performance">
+        <div><span class="label">Updates / sec</span><span id="sFps">–</span></div>
+        <div><span class="label">Total delay</span><span id="sRtt">–</span></div>
+        <div><span class="label">Laptop time</span><span id="sServer">–</span></div>
+        <div><span class="label">Frame size</span><span id="sSize">–</span></div>
+        <div><span class="label">YOLO time</span><span id="sYolo">–</span></div>
+        <div><span class="label">Depth time</span><span id="sDepth">–</span></div>
+        <div><span class="label">Objects</span><span id="sObj">–</span></div>
+        <div><span class="label">Floor</span><span id="sFloor">–</span></div>
+      </section>
+    </details>
+
     <p id="warning" class="warning" hidden></p>
   </main>
 
+  <script src="/web/voice.js"></script>
   <script src="/web/app.js"></script>
 </body>
 </html>

@@ -1,10 +1,18 @@
 /*
  * SmartNav phone page.
  *
- * The loop is simple on purpose:
- *   grab newest camera picture -> shrink -> send to laptop -> wait for answer -> repeat
- * Only ONE picture is "in flight" at a time, so the laptop always works on the
- * freshest view of the world (no backlog of old frames = no growing delay).
+ * Two ways to run (the laptop decides, see server/config.py CAMERA_SOURCE):
+ *
+ *  PHONE CAMERA mode (default)
+ *    grab newest camera picture -> shrink -> send to laptop -> wait for answer
+ *    -> speak if needed -> repeat.  Only ONE picture is "in flight" at a time,
+ *    so the laptop always works on the freshest view (no growing delay).
+ *
+ *  GLASSES mode (listen only)
+ *    another camera (WiFi glasses, IP Webcam app, webcam) feeds the laptop.
+ *    The phone just asks "anything new?" and speaks - it is the earphone.
+ *
+ * Voice rules (when to talk, repeats, priorities) are in voice.js.
  */
 
 const $ = (id) => document.getElementById(id);
@@ -13,26 +21,67 @@ const startBtn = $("startBtn");
 
 const state = {
   running: false,
+  glasses: false,          // true = listen-only mode
   stream: null,
   wakeLock: null,
   canvas: document.createElement("canvas"),
   cfg: { frame_max_side: 640, jpeg_quality: 0.7 },
   lastRtt: 0,
-  connected: null,        // null = unknown, true/false after first attempt
-  times: [],              // recent completion times, for updates/sec
+  connected: null,         // null = unknown, true/false after first attempt
+  cameraOk: null,          // glasses mode: is the laptop getting pictures?
+  times: [],               // recent completion times, for updates/sec
+  lastResult: null,
 };
 
 // ---------------------------------------------------------------------------
-// Voice (browser's built-in text-to-speech: works on Android and iPhone)
+// Settings (remembered on this phone)
 // ---------------------------------------------------------------------------
-function speak(text, { interrupt = true } = {}) {
-  if (!("speechSynthesis" in window)) return;
-  if (interrupt) window.speechSynthesis.cancel();
-  const u = new SpeechSynthesisUtterance(text);
-  u.rate = 1.05;
-  u.lang = "en-IN";
-  window.speechSynthesis.speak(u);
+const SETTINGS_KEY = "smartnav.voice";
+const settings = Object.assign(
+  { enabled: true, rate: 1.05, detail: "full", reassureS: 15, beeps: true },
+  loadSettings());
+
+function loadSettings() {
+  try { return JSON.parse(localStorage.getItem(SETTINGS_KEY)) || {}; } catch (e) { return {}; }
 }
+function saveSettings() {
+  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch (e) { /* private mode */ }
+}
+
+// ---------------------------------------------------------------------------
+// Voice
+// ---------------------------------------------------------------------------
+const speaker = new Speaker();
+const announcer = new Announcer((text, urgency) => speaker.say(text, urgency), settings);
+speaker.onIdle = () => announcer.speechEnded(performance.now() / 1000);
+
+function applySettings() {
+  announcer.setOptions(settings);
+  speaker.rate = settings.rate;
+  speaker.beeps = settings.beeps;
+  document.querySelectorAll(".seg").forEach((seg) => {
+    seg.querySelectorAll("button").forEach((b) => {
+      b.classList.toggle("on", String(settings[seg.dataset.key]) === b.dataset.v);
+      b.setAttribute("aria-pressed", b.classList.contains("on"));
+    });
+  });
+}
+
+document.querySelectorAll(".seg").forEach((seg) => {
+  seg.addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (!b) return;
+    const v = b.dataset.v;
+    settings[seg.dataset.key] = v === "true" ? true : v === "false" ? false : isNaN(+v) ? v : +v;
+    saveSettings();
+    applySettings();
+    speaker.unlock();
+    speaker.say(b.textContent, 1);           // spoken confirmation of the choice
+  });
+});
+
+/** System messages (connection etc.) - always spoken, even if guidance voice is off. */
+function system(text, urgency = 1) { speaker.say(text, urgency); }
 
 function vibrate(pattern) {
   // Android only - iPhone browsers ignore this silently
@@ -50,8 +99,7 @@ function setConn(text, kind) {
 
 function setGuidance(text, urgency) {
   $("guidanceText").textContent = text;
-  const box = document.querySelector(".guidance");
-  box.dataset.urgency = urgency === undefined ? "" : String(urgency);
+  $("guidanceBox").dataset.urgency = urgency === undefined ? "" : String(urgency);
 }
 
 function showWarning(html) {
@@ -68,9 +116,9 @@ function updateStats(result, rtt, bytes) {
     const span = (state.times[state.times.length - 1] - state.times[0]) / 1000;
     $("sFps").textContent = ((state.times.length - 1) / span).toFixed(1);
   }
-  $("sRtt").textContent = Math.round(rtt) + " ms";
+  $("sRtt").textContent = rtt ? Math.round(rtt) + " ms" : "–";
   $("sServer").textContent = Math.round(result.server_ms) + " ms";
-  $("sSize").textContent = (bytes / 1024).toFixed(0) + " KB";
+  $("sSize").textContent = bytes ? (bytes / 1024).toFixed(0) + " KB" : "–";
   if (result.timing) {
     $("sYolo").textContent = Math.round(result.timing.infer_ms) + " ms";
     $("sDepth").textContent = result.timing.depth_ms ? Math.round(result.timing.depth_ms) + " ms" : "off";
@@ -81,18 +129,13 @@ function updateStats(result, rtt, bytes) {
 }
 
 // ---------------------------------------------------------------------------
-// Camera
+// Camera (phone mode)
 // ---------------------------------------------------------------------------
 async function openCamera() {
-  const constraints = {
+  const stream = await navigator.mediaDevices.getUserMedia({
     audio: false,
-    video: {
-      facingMode: { ideal: "environment" },   // back camera
-      width: { ideal: 1280 },
-      height: { ideal: 720 },
-    },
-  };
-  const stream = await navigator.mediaDevices.getUserMedia(constraints);
+    video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } },
+  });
   video.srcObject = stream;
   await video.play();
   $("previewHint").hidden = true;
@@ -125,8 +168,28 @@ document.addEventListener("visibilitychange", () => {
   if (state.running && document.visibilityState === "visible") keepAwake();
 });
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function lostServer() {
+  if (state.connected !== false) {
+    setConn("No server", "bad");
+    setGuidance("Laptop not reachable", 3);
+    system("Connection lost", 3);
+    vibrate([300, 100, 300]);
+    state.connected = false;
+  }
+}
+
+function foundServer() {
+  if (state.connected !== true) {
+    setConn("Connected", "ok");
+    if (state.connected === false) system("Connected again");
+    state.connected = true;
+  }
+}
+
 // ---------------------------------------------------------------------------
-// Main loop
+// Loop 1: phone camera -> laptop -> voice
 // ---------------------------------------------------------------------------
 async function sendLoop() {
   while (state.running) {
@@ -149,58 +212,81 @@ async function sendLoop() {
       const result = await resp.json();
       const rtt = performance.now() - t0;
       state.lastRtt = rtt;
-
-      if (state.connected !== true) {
-        setConn("Connected", "ok");
-        if (state.connected === false) speak("Connected again");
-        state.connected = true;
-        setGuidance("Streaming…");
-      }
+      if (!state.running) break;
+      foundServer();
       updateStats(result, rtt, blob.size);
       handleResult(result);
     } catch (err) {
-      if (state.connected !== false) {
-        setConn("No server", "bad");
-        setGuidance("Laptop not reachable");
-        speak("Connection lost");
-        vibrate([300, 100, 300]);
-        state.connected = false;
-      }
+      if (!state.running) break;
+      lostServer();
       await sleep(1000);       // wait a bit before retrying
     }
   }
 }
 
+// ---------------------------------------------------------------------------
+// Loop 2: glasses mode - just listen for the laptop's newest result
+// ---------------------------------------------------------------------------
+async function listenLoop() {
+  let seq = 0, lastNew = performance.now();
+  while (state.running) {
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 6000);
+      const resp = await fetch("/api/latest?after=" + seq, { cache: "no-store", signal: ctrl.signal });
+      clearTimeout(timer);
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      const data = await resp.json();
+      if (!state.running) break;
+      foundServer();
+      if (data.seq < seq) seq = 0;              // server was restarted
+      if (data.result) {
+        seq = data.seq;
+        lastNew = performance.now();
+        updateStats(data.result, 0, 0);
+        handleResult(data.result);
+      }
+      const silentS = (performance.now() - lastNew) / 1000;
+      const ok = data.camera_connected && silentS < 4;
+      if (ok !== state.cameraOk) {
+        if (!ok) {
+          setGuidance("Glasses camera not sending pictures", 3);
+          system("Camera lost", 3);
+          vibrate([300, 100, 300]);
+        } else if (state.cameraOk === false) {
+          system("Camera back");
+        }
+        state.cameraOk = ok;
+      }
+    } catch (err) {
+      if (!state.running) break;
+      lostServer();
+      await sleep(1000);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Every new result
+// ---------------------------------------------------------------------------
 function handleResult(result) {
+  state.lastResult = result;
   const objects = result.objects || [];
-  drawBoxes(objects);
+  if (!state.glasses) drawBoxes(objects);     // glasses mode shows the laptop's own drawing
   const g = result.guidance;
   if (g) {
-    // Part 4: the planner's instruction. (Part 5 will SPEAK it.)
     setGuidance(g.say, g.urgency);
+    announcer.onGuidance(g, performance.now() / 1000);
     if (g.changed && g.urgency >= 3) vibrate([250, 80, 250]);
-  } else if (objects.length) {
-    setGuidance(describe(objects[0]), 1);   // no depth model -> describe only
   } else {
-    setGuidance("Path clear", 0);
+    // no depth model running -> only describe what YOLO sees
+    setGuidance(objects.length ? describeScene({ objects: objects.slice(0, 1) }) : "Path clear", objects.length ? 1 : 0);
   }
-  const others = objects.slice(0, 3)
+  const seen = objects.slice(0, 3)
     .map((o) => o.label + (o.distance_m !== null ? " " + o.distance_m.toFixed(1) + " m" : ""));
-  $("guidanceSub").textContent = others.length ? "Seen: " + others.join(", ") : "";
+  $("guidanceSub").textContent = seen.length ? "Seen: " + seen.join(", ") : "";
 }
 
-function whereText(direction) {
-  if (direction === "ahead") return "ahead";
-  if (direction === "left" || direction === "right") return "on your " + direction;
-  return direction;                       // "slightly left" / "slightly right"
-}
-
-function describe(o) {
-  const dist = o.distance_m !== null ? " " + o.distance_m.toFixed(1) + " m" : "";
-  return cap(o.label) + dist + ", " + whereText(o.direction);
-}
-
-const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 const BOX_COLORS = { 3: "#e5735f", 2: "#e6af28", 1: "#ebdcc8" };
 
 function drawBoxes(objects) {
@@ -243,34 +329,41 @@ function clearBoxes() {
   cv.getContext("2d").clearRect(0, 0, cv.width, cv.height);
 }
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
 // ---------------------------------------------------------------------------
 // Start / stop
 // ---------------------------------------------------------------------------
 async function start() {
-  // Speaking inside the tap "unlocks" audio on iPhone
-  speak("Starting");
+  // Sound must start inside the tap on iPhone - do it before anything else
+  speaker.unlock();
+  speaker.stopAll();
+  system(state.glasses ? "Starting. Listening to glasses camera" : "Starting");
+  announcer.reset();
   showWarning("");
-  try {
-    state.cfg = await (await fetch("/api/config", { cache: "no-store" })).json();
-  } catch (e) { /* keep defaults */ }
 
-  try {
-    state.stream = await openCamera();
-  } catch (err) {
-    speak("Camera could not start");
-    showWarning("Camera could not start: <b>" + err.name + "</b>. " +
-      "Allow camera permission for this site in the browser settings, then reload.");
-    return;
+  if (state.glasses) {
+    const feed = $("glassesFeed");
+    feed.src = "/stream.mjpg?t=" + Date.now();
+    feed.hidden = false;
+    $("previewHint").hidden = true;
+  } else {
+    try {
+      state.stream = await openCamera();
+    } catch (err) {
+      system("Camera could not start", 3);
+      showWarning("Camera could not start: <b>" + err.name + "</b>. " +
+        "Allow camera permission for this site in the browser settings, then reload.");
+      return;
+    }
   }
   await keepAwake();
   state.running = true;
   state.connected = null;
+  state.cameraOk = null;
+  setGuidance("Starting…");
   startBtn.textContent = "Stop";
   startBtn.classList.add("running");
   startBtn.setAttribute("aria-label", "Stop navigation");
-  sendLoop();
+  if (state.glasses) listenLoop(); else sendLoop();
 }
 
 function stop() {
@@ -279,6 +372,9 @@ function stop() {
   state.stream = null;
   if (state.wakeLock) { state.wakeLock.release().catch(() => {}); state.wakeLock = null; }
   video.srcObject = null;
+  const feed = $("glassesFeed");
+  feed.removeAttribute("src");            // closes the video stream to the laptop
+  feed.hidden = true;
   clearBoxes();
   $("guidanceSub").textContent = "";
   $("previewHint").hidden = false;
@@ -287,20 +383,49 @@ function stop() {
   startBtn.setAttribute("aria-label", "Start navigation");
   setConn("Stopped", "off");
   setGuidance("Tap Start");
-  speak("Stopped");
+  speaker.stopAll();
+  system("Stopped");
 }
 
 startBtn.addEventListener("click", () => (state.running ? stop() : start()));
+
+function repeat() {
+  speaker.unlock();
+  const text = announcer.lastText || (state.running ? $("guidanceText").textContent : "Tap Start to begin");
+  speaker.say(text, 3);
+}
+$("repeatBtn").addEventListener("click", repeat);
+$("guidanceBox").addEventListener("click", repeat);
+
+$("aroundBtn").addEventListener("click", () => {
+  speaker.unlock();
+  speaker.say(state.running ? describeScene(state.lastResult) : "Tap Start first", 3);
+});
+
 $("voiceTestBtn").addEventListener("click", () => {
-  speak("Voice guidance is working. Turn left. Keep going. Stop.");
+  speaker.unlock();
+  speaker.say("Voice guidance is working. Chair ahead. Turn left.", 2);
   vibrate(200);
 });
 
 // ---------------------------------------------------------------------------
-// Checks on page load
+// On page load
 // ---------------------------------------------------------------------------
-if (!window.isSecureContext || !navigator.mediaDevices) {
-  startBtn.disabled = true;
-  showWarning("This page must be opened with <b>https://</b> for the camera to work. " +
-    "Use the https address printed by the laptop server.");
-}
+applySettings();
+
+(async function init() {
+  try {
+    state.cfg = await (await fetch("/api/config", { cache: "no-store" })).json();
+  } catch (e) { /* keep defaults */ }
+  const forced = new URLSearchParams(location.search).get("listen");
+  state.glasses = forced !== null ? forced !== "0" : state.cfg.camera_source === "opencv";
+  $("camChip").textContent = state.glasses ? "Glasses camera" : "Phone camera";
+  $("previewHint").textContent = state.glasses
+    ? "Glasses mode: the laptop's camera view appears here"
+    : "Camera preview appears here";
+  if (!state.glasses && (!window.isSecureContext || !navigator.mediaDevices)) {
+    startBtn.disabled = true;
+    showWarning("This page must be opened with <b>https://</b> for the camera to work. " +
+      "Use the https address printed by the laptop server.");
+  }
+})();

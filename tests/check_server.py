@@ -42,4 +42,7 @@ for i in range(30):
 print(f"Sent 30 frames. Round trip: avg {statistics.mean(times):.1f} ms, "
       f"max {max(times):.1f} ms")
 print("Server stats:", call("/api/stats"))
+latest = call("/api/latest?after=0")
+assert latest["result"] is not None, latest
+print("Listen-only endpoint OK, says:", (latest["result"].get("guidance") or {}).get("say"))
 print("\nPASS - server is working. Now try the phone.")

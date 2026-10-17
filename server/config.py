@@ -69,7 +69,7 @@ if not YOLO_MODEL.exists() and (MODELS_DIR / "yolov8n.onnx").exists():
 # CPU threads for each AI model. 0 = let ONNX Runtime decide.
 # Run  python tools\\tune_speed.py  once - it measures your laptop and tells
 # you the best values to put here.
-YOLO_THREADS = 4
+YOLO_THREADS = 4          # measured best on Namitha's i5-1235U (tools\tune_speed.py)
 DEPTH_THREADS = 6
 
 # Minimum confidence for a detection to count at all. Lower = catches more
@@ -226,3 +226,11 @@ SIDE_MEMORY_S = 4.0
 # "Narrow gap, go straight slowly" instead of "Stop".
 NARROW_HALF_WIDTH_M = 0.17
 NARROW_MIN_CLEAR_M = 1.5         # remember "go left/right" this long once the gap is out of view
+
+# ---------------------------------------------------------------------------
+# Part 5 - Voice + listen-only mode
+# ---------------------------------------------------------------------------
+# Most voice rules (when to speak, how often to repeat) live in web/voice.js,
+# because the phone does the talking. These are the server-side bits.
+LISTEN_WAIT_S = 2.5          # how long /api/latest waits for a new result (long-poll)
+OPENCV_FRAME_MAX_SIDE = PHONE_FRAME_MAX_SIDE   # shrink WiFi-camera frames like phone frames
