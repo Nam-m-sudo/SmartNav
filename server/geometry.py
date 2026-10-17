@@ -179,6 +179,7 @@ def analyze(depth, floor_tracker):
     # people/furniture and look like small "holes" - a real stair edge instead
     # runs across the whole corridor, so we require wide coverage.
     drop_nearest = None
+    drop_depth = None
     step_up = None
     corridor = np.abs(side) < config.PATH_HALF_WIDTH_M + 0.1
     bins = np.linspace(-(config.PATH_HALF_WIDTH_M + 0.1), config.PATH_HALF_WIDTH_M + 0.1, 7)
@@ -192,7 +193,9 @@ def analyze(depth, floor_tracker):
             d0 = float(np.percentile(fwd[drop], 10))
             # real stairs: the floor does NOT continue at the same level beyond the
             # edge. If plenty of floor is seen further on, it was a reflection.
-            floor_beyond = (np.abs(height) < config.FLOOR_INLIER_M * 2) & corridor & (fwd > d0 + 0.3)
+            # (only look just past the edge: a far landing at floor level is normal)
+            floor_beyond = ((np.abs(height) < config.FLOOR_INLIER_M * 2) & corridor
+                            & (fwd > d0 + 0.3) & (fwd < d0 + config.DROP_BEYOND_CHECK_M))
             # real stairs are a SHARP edge: level floor just before, clearly lower
             # just after. The depth model sometimes bends far floor gently
             # downward - that is NOT a step.
@@ -203,6 +206,7 @@ def analyze(depth, floor_tracker):
                      np.median(height[before]) - np.median(height[after]) > config.DROP_MIN_DEPTH_M)
             if floor_beyond.sum() < 0.5 * drop.sum() and sharp:
                 drop_nearest = d0
+                drop_depth = float(-np.median(height[drop]))      # how far below the floor
 
         # STEPS UP: the nearest thing in the corridor is LOW (a step), and spans
         # the whole width (a wall or chair is tall / narrow)
@@ -245,6 +249,7 @@ def analyze(depth, floor_tracker):
         "path_nearest_m": round(path_nearest, 2) if path_nearest is not None else None,
         "path_nearest_xy": path_xy,
         "drop_nearest_m": round(drop_nearest, 2) if drop_nearest is not None else None,
+        "drop_depth_m": round(drop_depth, 2) if drop_depth is not None else None,
         "step_up_m": round(step_up, 2) if step_up is not None else None,
         "headings": headings,
         "obstacle_mask": obstacle_mask,

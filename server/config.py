@@ -194,6 +194,10 @@ DROP_RANGE_M = 2.5
 MIN_DROP_POINTS = 12
 DROP_MIN_COVERAGE = 4          # must cover 4 of 6 slices of your walking width
 DROP_CONFIRM_FRAMES = 3        # ...in 3 of the last 4 frames (reflections flicker, stairs stay)
+DROP_BEYOND_CHECK_M = 1.5      # reflection check: floor reappearing within this distance past the edge
+DEEP_DROP_M = 0.5              # a drop this deep = a real flight of stairs -> 2 of 4 frames is enough
+DEEP_DROP_CONFIRM_FRAMES = 2
+HAZARD_HOLD_S = 2.5            # once "Stop. Steps" is said, keep it at least this long
 STEP_MAX_HEIGHT_M = 0.35       # nearest thing ahead lower than this + full width = steps up
 # A detected object whose box is mostly flat floor (a shadow, a reflection,
 # a rug) is not a real obstacle -> ignored

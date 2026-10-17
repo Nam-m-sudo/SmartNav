@@ -20,6 +20,13 @@ import time
 
 import config
 
+def metres(m):
+    """1.0 -> '1 metre', 1.5 -> '1.5 metres', 2.0 -> '2 metres' (how a person says it)."""
+    v = round(m, 1)
+    num = f"{v:.0f}" if v == int(v) else f"{v:.1f}"
+    return f"{num} metre" + ("" if v == 1 else "s")
+
+
 # urgency levels (used by the phone for colour / vibration / voice priority)
 CLEAR, INFO, CAUTION, DANGER = 0, 1, 2, 3
 
@@ -36,6 +43,8 @@ class Planner:
         self.last_side_time = 0.0
         self.last_change = 0.0
         self.drop_history = []
+        self.last_drop_time = 0.0
+        self.last_drop_m = None
 
     # ------------------------------------------------------------------
     def update(self, geo, objects):
@@ -54,17 +63,27 @@ class Planner:
 
         # 1) drop-off (stairs going down / step / hole) - most dangerous.
         #    Must be seen in 3 of the last 4 frames (reflections flicker, stairs don't)
-        self.drop_history = (self.drop_history + [drop is not None and drop < config.DROP_STOP_M])[-4:]
-        if (sum(self.drop_history) >= config.DROP_CONFIRM_FRAMES and drop is not None
-                and drop < config.DROP_STOP_M):
+        #    A deep drop (a real flight of stairs) only needs 2 of 4.
+        seen = drop is not None and drop < config.DROP_STOP_M
+        self.drop_history = (self.drop_history + [seen])[-4:]
+        deep = (geo.get("drop_depth_m") or 0) >= config.DEEP_DROP_M
+        need = config.DEEP_DROP_CONFIRM_FRAMES if deep else config.DROP_CONFIRM_FRAMES
+        if seen and sum(self.drop_history) >= need:
+            self.last_drop_time = time.time()
+            self.last_drop_m = drop
             return self._g("stop_drop", "Stop. Steps going down ahead", DANGER, ahead, drop_m=drop)
+        # keep the stairs warning for a moment - the edge often drops out of view
+        if time.time() - self.last_drop_time < config.HAZARD_HOLD_S:
+            return self._g("stop_drop", "Stop. Steps going down ahead", DANGER, ahead, drop_m=self.last_drop_m)
 
-        # 1b) steps going up
+        # 1b) a step (low edge across the whole path). Up close the depth model
+        #     can't reliably tell a step UP from the edge of steps DOWN, so the
+        #     wording is neutral - the safe action (stop, check) is the same.
         step = geo.get("step_up_m")
         if step is not None and step < config.STEER_DISTANCE_M and not name:   # named thing = not a step
             if step < config.STOP_DISTANCE_M:
-                return self._g("stop_step_up", "Stop. Step up in front of you", DANGER, step)
-            return self._g("step_up", f"Steps up ahead, {step:.1f} metres", CAUTION, step)
+                return self._g("stop_step_up", "Stop. Step in front of you", DANGER, step)
+            return self._g("step_up", f"Step ahead, {metres(step)}", CAUTION, step)
 
         # 2) path ahead is free enough -> keep going
         if ahead >= config.STEER_DISTANCE_M:
@@ -84,7 +103,7 @@ class Planner:
                 return self._g(f"narrow_{side}", f"Narrow gap slightly {side}. Go slowly", CAUTION, ahead,
                                heading=gap["deg"])
         what = f"{name} ahead" if name else "Obstacle ahead"
-        dist_txt = f"{ahead:.1f} metres".replace(".0 ", " ")
+        dist_txt = metres(ahead)
 
         # side remembered from a few seconds ago (gap now out of the camera's view)
         remembered = None
