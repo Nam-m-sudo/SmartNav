@@ -94,6 +94,16 @@ def phone_config():
         #             the phone only LISTENS and speaks
         "camera_source": config.CAMERA_SOURCE,
         "mode": pipeline.get_mode(),
+        # connection rules (Part 8 step 1)
+        "net": {
+            "timeout_ms": config.NET_TIMEOUT_MS,
+            "lost_after_fails": config.NET_LOST_AFTER_FAILS,
+            "lost_after_s": config.NET_LOST_AFTER_S,
+            "weak_rtt_ms": config.NET_WEAK_RTT_MS,
+            "good_rtt_ms": config.NET_GOOD_RTT_MS,
+            "low_frame_max_side": config.LOW_FRAME_MAX_SIDE,
+            "low_jpeg_quality": config.LOW_JPEG_QUALITY,
+        },
     })
 
 
@@ -316,12 +326,13 @@ def main():
     scheme = "https" if config.USE_HTTPS else "http"
     ssl_context = None
     if config.USE_HTTPS:
-        from certs import ensure_certificate, primary_ip
+        from certs import ensure_certificate, other_ips, primary_ip
         cert, key = ensure_certificate()
         ssl_context = (str(cert), str(key))
         ip = primary_ip()
+        others = other_ips()
     else:
-        ip = "localhost"
+        ip, others = "localhost", []
 
     line = "=" * 64
     print(line)
@@ -329,6 +340,9 @@ def main():
     print(f"  Camera source : {config.CAMERA_SOURCE}"
           + (f"  ({config.CAMERA_URL})  -> phone only LISTENS" if config.CAMERA_SOURCE == "opencv" else ""))
     print(f"  PHONE  -> open : {scheme}://{ip}:{config.PORT}")
+    for o in others:
+        print(f"           or try: {scheme}://{o}:{config.PORT}")
+    print("  (page won't open? Windows WiFi -> this network -> Network profile: Private)")
     print(f"  LAPTOP viewer  : {scheme}://localhost:{config.PORT}/viewer")
     if config.USE_HTTPS:
         print("  (first time: browser warns 'not private' -> Advanced -> Proceed)")

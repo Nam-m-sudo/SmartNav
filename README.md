@@ -126,6 +126,33 @@ python tests\check_server.py
 - **Hold the phone sideways** (landscape) to see wider (about ±32° instead of ±19°). Side gaps are noticed earlier.
 - iPhone: allow **Motion & Orientation** when asked (needed for the compass).
 
+## Weak connection handling (Part 8 step 1)
+The phone no longer gives up after one slow picture.
+
+| What happens | Pill at the top | Spoken |
+|---|---|---|
+| Normal | `Connected` (green) | - |
+| Answers slow (> 1.5 s) or 1-2 pictures lost | `Weak signal` (amber) | "Signal weak. Walk slowly" (at most every 30 s) |
+| 3 pictures lost in a row, or no answer for 6 s | `No connection` (red) | "Connection lost. Stop walking" + vibration |
+| Answers again | `Connected` | "Connected again", then the current guidance |
+
+- Each picture has a 4 s time limit; a late one is dropped and a fresh picture is sent (an old answer would describe the past).
+- On a slow link the phone sends smaller pictures (480 px instead of 640) until it recovers. See **Performance -> Frame size / Dropped frames**.
+- All numbers: `NET_*` and `LOW_*` in `server/config.py`.
+- `start_tunnel.bat` now uses `--protocol http2` (steadier than the default UDP/QUIC on mobile data).
+
+### Best outdoor setup: carry the laptop (no tunnel, no internet needed for obstacles)
+1. Charge the laptop to 100 %. A 15-30 min test walk uses only a small part of the battery.
+2. Once: Control Panel -> Power Options -> *Choose what closing the lid does* -> **On battery: Do nothing** -> Save.
+3. Settings -> System -> Power & battery -> Power mode -> **Best performance** (otherwise Windows slows the CPU on battery).
+4. iPhone: Settings -> Personal Hotspot -> Allow Others to Join **on**. Laptop WiFi -> connect to the iPhone.
+5. Start `start_server.bat`. It prints a new address (usually `https://172.20.10.x:5000`). Open it on the iPhone (Advanced -> Proceed the first time).
+   - If it does not open: Windows Settings -> Network & internet -> Wi-Fi -> the iPhone hotspot -> Network profile type -> **Private**, then restart the server (Windows blocks the server on "Public" networks).
+   - The address must NOT be `192.168.56.x` (that is a virtual network card from VirtualBox / the Android emulator). Fixed in step 1 fix 1; if you ever see it, run `ipconfig` and use the **Wireless LAN adapter Wi-Fi** IPv4 address.
+6. Close the lid, put the laptop in a backpack (not a tight sleeve - it needs some air) and walk.
+
+Map routes still work: they use the hotspot's mobile data to fetch the route.
+
 ## Door detection (Part 7)
 "Door ahead. Open the door to continue": said **once**, only for a door in the middle of your path that is close and is what blocks you.
 Needs `models\door.onnx`. Switch it off with `DOOR_DETECTION = False` in `server/config.py`. It runs in the background on its own 2 threads, so walking guidance never waits for it (no stutter every 3rd frame).

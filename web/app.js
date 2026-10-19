@@ -96,7 +96,8 @@ function vibrate(pattern) {
 function setConn(text, kind) {
   const el = $("conn");
   el.textContent = text;
-  el.className = "pill " + (kind === "ok" ? "pill-ok" : kind === "bad" ? "pill-bad" : "pill-off");
+  el.className = "pill " + (kind === "ok" ? "pill-ok" : kind === "bad" ? "pill-bad"
+    : kind === "weak" ? "pill-weak" : "pill-off");
 }
 
 function setGuidance(text, urgency) {
@@ -192,13 +193,16 @@ function grabFrame() {
   // Shrink so the longest side = frame_max_side, keep the shape
   const vw = video.videoWidth, vh = video.videoHeight;
   if (!vw || !vh) return Promise.resolve(null);
-  const scale = Math.min(1, state.cfg.frame_max_side / Math.max(vw, vh));
+  const c0 = netCfg();
+  const maxSide = net.low ? c0.low_frame_max_side : state.cfg.frame_max_side;   // smaller on a slow link
+  const quality = net.low ? c0.low_jpeg_quality : state.cfg.jpeg_quality;
+  const scale = Math.min(1, maxSide / Math.max(vw, vh));
   const w = Math.round(vw * scale), h = Math.round(vh * scale);
   const c = state.canvas;
   if (c.width !== w) c.width = w;
   if (c.height !== h) c.height = h;
   c.getContext("2d").drawImage(video, 0, 0, w, h);
-  return new Promise((resolve) => c.toBlob(resolve, "image/jpeg", state.cfg.jpeg_quality));
+  return new Promise((resolve) => c.toBlob(resolve, "image/jpeg", quality));
 }
 
 // ---------------------------------------------------------------------------
@@ -211,27 +215,139 @@ async function keepAwake() {
 }
 
 document.addEventListener("visibilitychange", () => {
-  if (state.running && document.visibilityState === "visible") keepAwake();
+  if (state.running && document.visibilityState === "visible") {
+    keepAwake();
+    net.lastOk = performance.now();       // paused while hidden - don't count that as silence
+  }
 });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// ---------------------------------------------------------------------------
+// Connection health (Part 8 step 1)
+//
+// Analogy: a phone call on a bad line. One crackle doesn't mean the call
+// dropped - you wait a moment. Only when you hear nothing for several seconds
+// do you say "the call dropped". Before: ONE slow picture = "Laptop not
+// reachable". Now:
+//   - each picture has a time limit (net.timeout_ms); a late one is dropped
+//     and a FRESH picture is sent (an old answer would describe the past)
+//   - 1-2 failures       -> pill "Weak signal", keep trying quickly
+//   - slow answers       -> pill "Weak signal", "Signal weak" spoken once,
+//                           smaller pictures are sent until the link recovers
+//   - N failures in a row or nothing for net.lost_after_s
+//                        -> "Connection lost. Stop walking" (spoken, vibrates)
+//   - first good answer  -> "Connected again", guidance starts fresh
+// ---------------------------------------------------------------------------
+const NET_DEFAULTS = { timeout_ms: 4000, lost_after_fails: 3, lost_after_s: 6, weak_rtt_ms: 1500,
+                       good_rtt_ms: 1000, low_frame_max_side: 480, low_jpeg_quality: 0.55 };
+const net = {
+  fails: 0,              // failures in a row
+  lastOk: 0,             // performance.now() of the last good answer
+  rttAvg: 0,             // smoothed round-trip time (ms)
+  low: false,            // sending smaller pictures because the link is slow
+  weak: false,           // "Signal weak" state (spoken once per episode)
+  lastWeakSpoken: -1e9,
+  dropped: 0,            // pictures that got no answer (shown in Performance)
+};
+const netCfg = () => Object.assign({}, NET_DEFAULTS, state.cfg.net || {});
+
+function netReset() {
+  Object.assign(net, { fails: 0, lastOk: performance.now(), rttAvg: 0, low: false, weak: false, dropped: 0 });
+}
+
+/** fetch() with a time limit: a request that hangs is cancelled. */
+async function fetchTimed(url, options, ms) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  try {
+    return await fetch(url, Object.assign({}, options, { signal: ctrl.signal }));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function setWeak(on) {
+  if (on === net.weak) return;
+  net.weak = on;
+  if (state.connected === false) return;          // "lost" message already covers it
+  if (on) {
+    setConn("Weak signal", "weak");
+    const now = performance.now();
+    if (now - net.lastWeakSpoken > 30000) {       // say it at most every 30 s
+      net.lastWeakSpoken = now;
+      system("Signal weak. Walk slowly", 2);
+    }
+  } else {
+    setConn("Connected", "ok");
+  }
+}
+
+/** One answer came back in rtt ms. */
+function netOk(rtt) {
+  const c = netCfg();
+  net.fails = 0;
+  net.lastOk = performance.now();
+  net.rttAvg = net.rttAvg ? 0.7 * net.rttAvg + 0.3 * rtt : rtt;
+  // slow link -> smaller pictures; recovered -> normal pictures again
+  if (!net.low && net.rttAvg > c.weak_rtt_ms) net.low = true;
+  else if (net.low && net.rttAvg < c.good_rtt_ms) net.low = false;
+  foundServer();
+  setWeak(net.rttAvg > c.weak_rtt_ms);
+}
+
+/** One picture failed (timeout, network error, server error). */
+function netFail() {
+  const c = netCfg();
+  net.fails += 1;
+  net.dropped += 1;
+  $("sDrop").textContent = String(net.dropped);
+  const silentS = (performance.now() - net.lastOk) / 1000;
+  if (net.fails >= c.lost_after_fails || silentS >= c.lost_after_s) {
+    lostServer();
+  } else {
+    net.low = true;                               // try a smaller picture next
+    setWeak(true);
+  }
+}
+
 function lostServer() {
   if (state.connected !== false) {
-    setConn("No server", "bad");
-    setGuidance("Laptop not reachable", 3);
-    system("Connection lost", 3);
+    setConn("No connection", "bad");
+    setGuidance("Laptop not reachable - stop walking", 3);
+    system("Connection lost. Stop walking", 3);
     vibrate([300, 100, 300]);
     state.connected = false;
+    net.weak = false;
+    drawBoxes([]);                                // old boxes would be misleading
   }
 }
 
 function foundServer() {
   if (state.connected !== true) {
-    setConn("Connected", "ok");
-    if (state.connected === false) system("Connected again");
+    const wasLost = state.connected === false;
     state.connected = true;
+    setConn("Connected", "ok");
+    if (wasLost) {
+      announcer.reset();                          // speak the current guidance again, fresh
+      system("Connected again");
+    }
   }
+}
+
+/** Watchdog: a picture that HANGS (no answer, no error) must not keep the user
+ *  waiting in silence. Checked twice a second, independent of the requests. */
+setInterval(() => {
+  if (!state.running || state.glasses || state.connected === false || document.visibilityState !== "visible") return;
+  const silentS = (performance.now() - net.lastOk) / 1000;
+  const c = netCfg();
+  if (silentS >= c.lost_after_s) lostServer();
+  else if (silentS >= c.weak_rtt_ms / 1000 * 2) setWeak(true);   // ~3 s of silence
+}, 500);
+
+/** Wait before retrying: quick at first (a single hiccup), slower once lost. */
+function retryDelay() {
+  return state.connected === false ? 1000 : 250;
 }
 
 // ---------------------------------------------------------------------------
@@ -248,25 +364,26 @@ async function sendLoop() {
 
     const t0 = performance.now();
     try {
-      const resp = await fetch("/api/frame", {
+      const resp = await fetchTimed("/api/frame", {
         method: "POST",
         headers: { "Content-Type": "image/jpeg", "X-Round-Trip-Ms": String(Math.round(state.lastRtt)),
                    "X-Lens": state.lens },
         body: blob,
         cache: "no-store",
-      });
+      }, netCfg().timeout_ms);
       if (!resp.ok) throw new Error("HTTP " + resp.status);
       const result = await resp.json();
       const rtt = performance.now() - t0;
       state.lastRtt = rtt;
       if (!state.running) break;
-      foundServer();
+      netOk(rtt);
       updateStats(result, rtt, blob.size);
       handleResult(result);
     } catch (err) {
       if (!state.running) break;
-      lostServer();
-      await sleep(1000);       // wait a bit before retrying
+      console.warn("frame failed:", err.name || err);
+      netFail();
+      await sleep(retryDelay());
     }
   }
 }
@@ -278,14 +395,16 @@ async function listenLoop() {
   let seq = 0, lastNew = performance.now();
   while (state.running) {
     try {
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 6000);
-      const resp = await fetch("/api/latest?after=" + seq, { cache: "no-store", signal: ctrl.signal });
-      clearTimeout(timer);
+      const t0 = performance.now();
+      // the laptop itself waits up to ~2.5 s for a new result, so allow that extra
+      const resp = await fetchTimed("/api/latest?after=" + seq, { cache: "no-store" }, netCfg().timeout_ms + 3000);
       if (!resp.ok) throw new Error("HTTP " + resp.status);
       const data = await resp.json();
       if (!state.running) break;
+      net.fails = 0;
+      net.lastOk = performance.now();
       foundServer();
+      if (data.result && performance.now() - t0 < netCfg().weak_rtt_ms) setWeak(false);
       if (data.seq < seq) seq = 0;              // server was restarted
       if (data.result) {
         seq = data.seq;
@@ -307,8 +426,8 @@ async function listenLoop() {
       }
     } catch (err) {
       if (!state.running) break;
-      lostServer();
-      await sleep(1000);
+      netFail();
+      await sleep(retryDelay());
     }
   }
 }
@@ -407,6 +526,8 @@ async function start() {
   await keepAwake();
   state.running = true;
   state.connected = null;
+  netReset();
+  $("sDrop").textContent = "0";
   state.cameraOk = null;
   setGuidance("Starting…");
   startBtn.textContent = "Stop";

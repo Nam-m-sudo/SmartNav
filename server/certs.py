@@ -40,14 +40,42 @@ def local_ips():
     return sorted(ips)
 
 
+# Addresses of VIRTUAL network cards (VirtualBox, Android emulator, VMware,
+# Hyper-V/WSL). A phone can never reach these - never print them as THE address.
+VIRTUAL_PREFIXES = ("192.168.56.", "192.168.99.", "172.17.", "169.254.")
+
+
+def internet_ip():
+    """The IP of the network card Windows really uses (WiFi / hotspot)."""
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))          # sends nothing; just picks the card
+        ip = s.getsockname()[0]
+        s.close()
+        return ip if ip != "127.0.0.1" else None
+    except OSError:
+        return None
+
+
 def primary_ip():
-    ips = local_ips()
-    # Prefer typical home/hotspot ranges
-    for prefix in ("192.168.", "10.", "172."):
-        for ip in ips:
-            if ip.startswith(prefix):
-                return ip
-    return ips[0] if ips else "127.0.0.1"
+    """Address to open on the phone. (Fix: the old version preferred ANY
+    192.168.x address and printed VirtualBox's 192.168.56.1 on the hotspot.)"""
+    ip = internet_ip()
+    if ip and not ip.startswith(VIRTUAL_PREFIXES):
+        return ip
+    real = [i for i in local_ips() if not i.startswith(VIRTUAL_PREFIXES)]
+    # iPhone hotspot = 172.20.10.x, Android hotspot / home WiFi = 192.168.x / 10.x
+    for prefix in ("172.20.10.", "192.168.", "10.", "172."):
+        for i in real:
+            if i.startswith(prefix):
+                return i
+    return real[0] if real else (ip or "127.0.0.1")
+
+
+def other_ips():
+    """Every other address, printed too (in case the first one doesn't open)."""
+    main = primary_ip()
+    return [i for i in local_ips() if i != main and not i.startswith(VIRTUAL_PREFIXES)]
 
 
 def ensure_certificate():

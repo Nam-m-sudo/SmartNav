@@ -33,6 +33,7 @@ body { min-height: 100dvh; display: flex; flex-direction: column; }
 .pill-off { background: #5a4636; color: var(--cream); }
 .pill-ok  { background: var(--ok); color: #10260f; }
 .pill-bad { background: var(--bad); color: #2a0b05; }
+.pill-weak { background: #c9922e; color: #2a1a05; }
 
 main { flex: 1; display: flex; flex-direction: column; gap: 14px; padding: 14px 16px 24px; }
 

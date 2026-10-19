@@ -246,6 +246,22 @@ NARROW_MIN_CLEAR_M = 1.5         # remember "go left/right" this long once the g
 # Most voice rules (when to speak, how often to repeat) live in web/voice.js,
 # because the phone does the talking. These are the server-side bits.
 LISTEN_WAIT_S = 2.5          # how long /api/latest waits for a new result (long-poll)
+
+# ---------------------------------------------------------------------------
+# Part 8 (step 1) - Connection: survive a weak link (tunnel / mobile data)
+# ---------------------------------------------------------------------------
+# One slow or lost picture used to make the phone shout "Laptop not reachable".
+# Now: a picture that gets no answer within NET_TIMEOUT_MS is simply dropped and
+# the next one is sent. Only several failures in a row = "Connection lost".
+NET_TIMEOUT_MS = 4000          # give up on one picture after 4 s (then send a fresh one)
+NET_LOST_AFTER_FAILS = 3       # this many failures in a row ...
+NET_LOST_AFTER_S = 6           # ... or no answer at all for this long -> "Connection lost. Stop walking"
+NET_WEAK_RTT_MS = 1500         # answers slower than this (on average) -> "Signal weak"
+NET_GOOD_RTT_MS = 1000         # faster than this again -> back to normal pictures
+# On a slow link the phone sends smaller pictures (fewer bytes to upload).
+# The AI still works: YOLO and depth resize every picture anyway.
+LOW_FRAME_MAX_SIDE = 480
+LOW_JPEG_QUALITY = 0.55
 OPENCV_FRAME_MAX_SIDE = PHONE_FRAME_MAX_SIDE   # shrink WiFi-camera frames like phone frames
 
 # ---------------------------------------------------------------------------
