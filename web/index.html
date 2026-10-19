@@ -38,7 +38,15 @@
     <!-- Part 6: outdoor - where to go -->
     <section id="outdoor" class="outdoor" hidden aria-label="Outdoor route">
       <div class="gps-row"><span id="gpsText">GPS: off</span><span id="routeText" class="route-text"></span></div>
+      <div id="outStatus" class="out-status" aria-live="polite" hidden></div>
       <div id="map" class="map" hidden></div>
+      <div id="mapPick" class="map-pick" hidden>
+        <span>📍 Point picked on the map</span>
+        <div class="two-btns">
+          <button id="pickSaveBtn" class="small-btn wide">Save as place</button>
+          <button id="pickGoBtn" class="small-btn wide">Go here</button>
+        </div>
+      </div>
       <button id="whereBtn" class="mid-btn where-btn" aria-label="Where to? Tap and say your destination">🎤 Where to?</button>
       <div class="search-row">
         <input id="destInput" type="text" placeholder="Type a place (e.g. Main gate)" aria-label="Destination"
@@ -50,6 +58,8 @@
         <button id="savePlaceBtn" class="small-btn wide">📍 Save this place</button>
         <button id="clearRouteBtn" class="small-btn wide">Clear route</button>
       </div>
+      <button id="recordBtn" class="small-btn wide record-btn">⏺ Record a path</button>
+      <div id="recordInfo" class="hint" hidden></div>
       <details class="panel" id="placesPanel">
         <summary>Saved places</summary>
         <div id="placesList" class="results"></div>
@@ -69,7 +79,13 @@
     </div>
 
     <details class="panel" id="settingsPanel">
-      <summary>Voice settings</summary>
+      <summary>Settings</summary>
+      <div class="setting">
+        <span class="label">Camera lens</span>
+        <div class="seg" data-key="lens">
+          <button data-v="wide">Wide 0.5x</button><button data-v="normal">Normal 1x</button>
+        </div>
+      </div>
       <div class="setting">
         <span class="label">Voice</span>
         <div class="seg" data-key="enabled">
@@ -124,5 +140,7 @@
   <script src="/web/voice.js"></script>
   <script src="/web/app.js"></script>
   <script src="/web/outdoor.js"></script>
+  <script src="/web/navigate.js"></script>
+  <script src="/web/navui.js"></script>
 </body>
 </html>

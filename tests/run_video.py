@@ -30,6 +30,7 @@ ap.add_argument("path")
 ap.add_argument("--fps", type=float, default=3.0)
 ap.add_argument("--quiet", action="store_true")
 ap.add_argument("--mode", choices=["indoor", "outdoor"], default="indoor")
+ap.add_argument("--lens", choices=["normal", "wide"], default="normal", help="wide = video from the 0.5x lens")
 args = ap.parse_args()
 pipeline.set_mode(args.mode)
 
@@ -56,7 +57,7 @@ for vid in videos:
         s = 640 / max(frame.shape[:2])          # same size the phone sends
         frame = cv2.resize(frame, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
         pipeline._last_frame_time = time.time()  # keep tracking alive between frames
-        result, display = pipeline.process(frame)
+        result, display = pipeline.process(frame, lens=args.lens)
         g = result["guidance"]
         t = idx / vfps
         if g and g["command"] != last_cmd:

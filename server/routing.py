@@ -39,7 +39,10 @@ _lock = threading.Lock()
 
 
 class RoutingError(Exception):
-    """Something the phone should say out loud, e.g. 'No internet on the laptop'."""
+    """Problem the phone should SAY (short). .detail = technical reason for the laptop log."""
+    def __init__(self, msg, detail=""):
+        super().__init__(msg)
+        self.detail = detail
 
 
 # ---------------------------------------------------------------------------
@@ -188,7 +191,13 @@ def _request(urls, params=None, body=None):
             continue
     if isinstance(last, urllib.error.HTTPError):
         raise RoutingError(f"Route service error {last.code}")
-    raise RoutingError("The laptop has no internet connection")
+    raise RoutingError("Route service not reachable", detail=_why(last))
+
+
+def _why(e):
+    """Short technical reason for the laptop log (timed out / DNS / SSL ...)."""
+    r = getattr(e, "reason", e)
+    return f"{type(r).__name__}: {r}"[:160]
 
 
 def search(text, lat=None, lon=None, size=5):
@@ -221,21 +230,324 @@ def search(text, lat=None, lon=None, size=5):
 
 
 def find_destination(text, lat=None, lon=None):
-    """What the user said/typed -> list of candidates (saved places first)."""
+    """What the user said/typed -> list of candidates.
+    Order: saved places, then OpenStreetMap names near you (Overpass), then
+    OpenRouteService search. Near duplicates (< 40 m apart) are dropped."""
     places = list_places(lat, lon)
     hit = match_saved(text, places)
     results = []
     if hit:
         results.append(dict(hit, source="saved", label=hit["name"]))
-    if not hit or len(results) < 3:
+    errors, tried = [], 0
+    if lat is not None and lon is not None:
+        tried += 1
         try:
-            for r in search(text, lat, lon):
-                if not hit or distance_m(r["lat"], r["lon"], hit["lat"], hit["lon"]) > 30:
-                    results.append(r)
-        except RoutingError:
-            if not results:
-                raise
-    return results
+            results += osm_search(text, lat, lon)
+        except RoutingError as e:
+            errors.append(e)
+    if len(results) < 3:
+        tried += 1
+        try:
+            results += search(text, lat, lon)
+        except RoutingError as e:
+            errors.append(e)
+    out = []
+    for r in results:                         # drop near-duplicates, keep the first (best) one
+        if all(distance_m(r["lat"], r["lon"], o["lat"], o["lon"]) > 40 or r.get("source") == "saved"
+               for o in out):
+            out.append(r)
+    if not out and errors and len(errors) == tried:     # every source failed (e.g. no internet)
+        raise errors[0]
+    return out[:6]
+
+
+# ---------------------------------------------------------------------------
+# OpenStreetMap search around you (Overpass) - finds small local places the
+# ORS search index misses ("Starbucks" in the mall next door, metro stations
+# named differently on the map, shops, gates, parks...). Free, no key.
+# ---------------------------------------------------------------------------
+OVERPASS_URLS = [
+    "https://overpass-api.de/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter",
+]
+_STOP_WORDS = {"the", "and", "near", "next", "my", "to", "of", "for", "in", "at", "on", "a", "an",
+               "please", "take", "me", "go", "find", "nearest", "apartment", "bangalore", "bengaluru"}
+# words that describe WHAT a place is -> matched against its OpenStreetMap tags
+_TAG_WORDS = {
+    "metro": ["metro station", "subway", "station"], "station": ["station"], "bus": ["bus stop", "bus station"],
+    "stop": ["bus stop"], "mall": ["mall"], "hospital": ["hospital"], "clinic": ["clinic"],
+    "school": ["school"], "college": ["college", "university"], "park": ["park"], "temple": ["temple"],
+    "atm": ["atm"], "bank": ["bank"], "cafe": ["cafe"], "pharmacy": ["pharmacy", "chemist"],
+    "parking": ["parking"], "gate": ["gate", "entrance"], "library": ["library"], "canteen": ["canteen", "food court"],
+}
+
+
+def _tokens(text):
+    return [w for w in re.findall(r"[a-z0-9]+", (text or "").lower()) if len(w) >= 3 and w not in _STOP_WORDS]
+
+
+def _tag_words(tags):
+    """OpenStreetMap tags -> plain words: railway=station + station=subway -> 'metro station subway'."""
+    words = []
+    for k in ("amenity", "shop", "railway", "station", "public_transport", "leisure", "tourism",
+              "building", "highway", "entrance", "barrier", "healthcare"):
+        v = tags.get(k)
+        if v and v not in ("yes", "no"):
+            words += v.replace("_", " ").split()
+    if tags.get("station") == "subway" or tags.get("subway") == "yes" or tags.get("railway") == "subway_entrance":
+        words += ["metro", "station"]
+    if tags.get("highway") == "bus_stop":
+        words += ["bus", "stop"]
+    if tags.get("shop") == "mall":
+        words += ["mall"]
+    return words
+
+
+def _match_score(query_tokens, name, tag_words):
+    """0..1: how well a place matches the spoken words. Each spoken word is
+    compared with each word of the place name (and its type), allowing small
+    spelling / speech-recognition mistakes."""
+    name_tokens = _tokens(name) + [w for w in tag_words if len(w) >= 3]
+    if not name_tokens or not query_tokens:
+        return 0.0
+    total = 0.0
+    for q in query_tokens:
+        best = 0.0
+        for n in name_tokens:
+            if q == n:
+                best = 1.0
+                break
+            if len(q) >= 4 and (n.startswith(q) or q.startswith(n)):
+                best = max(best, 0.9)
+            best = max(best, difflib.SequenceMatcher(None, q, n).ratio())
+        total += best if best >= 0.6 else 0.0
+    return total / len(query_tokens)
+
+
+def osm_search(text, lat, lon, radius_m=None):
+    toks = _tokens(clean_name(text))
+    if not toks:
+        return []
+    radius_m = radius_m or config.OSM_SEARCH_RADIUS_M
+    # match names on the first letters of each word (survives most spelling mistakes)
+    stems = sorted({re.escape(t[:4]) for t in toks})
+    rx = "|".join(stems)
+    around = f"(around:{int(radius_m)},{lat:.6f},{lon:.6f})"
+    parts = [f'nwr{around}["name"~"{rx}",i];', f'nwr{around}["name:en"~"{rx}",i];']
+    if {"metro", "station"} & set(toks):
+        parts.append(f'nwr{around}["station"="subway"];')
+        parts.append(f'nwr{around}["railway"="station"];')
+    if {"bus", "stop"} & set(toks):
+        parts.append(f'nwr{around}["highway"="bus_stop"];')
+    query = f"[out:json][timeout:{config.OVERPASS_TIMEOUT_S}];({''.join(parts)});out center tags 120;"
+    data = _overpass(query)
+    out = []
+    for el in data.get("elements", []):
+        tags = el.get("tags", {})
+        name = tags.get("name:en") or tags.get("name")
+        if not name:
+            continue
+        plat = el.get("lat") or (el.get("center") or {}).get("lat")
+        plon = el.get("lon") or (el.get("center") or {}).get("lon")
+        if plat is None or plon is None:
+            continue
+        score = max(_match_score(toks, tags.get("name", ""), _tag_words(tags)),
+                    _match_score(toks, tags.get("name:en", ""), _tag_words(tags)))
+        if score < config.OSM_MIN_SCORE:
+            continue
+        d = distance_m(lat, lon, plat, plon)
+        kind = " ".join(_tag_words(tags)[:2])
+        out.append({"name": name, "label": name + (f" ({kind})" if kind else ""), "lat": plat, "lon": plon,
+                    "distance_m": round(d), "score": round(score, 2), "source": "map"})
+    # best match first; among equally good matches, the nearest
+    out.sort(key=lambda r: (-round(r["score"], 1), r["distance_m"]))
+    return out[:5]
+
+
+def _overpass(query):
+    last = None
+    for url in OVERPASS_URLS:
+        req = urllib.request.Request(url, data=urllib.parse.urlencode({"data": query}).encode(),
+                                     headers={"User-Agent": "SmartNav-student-project"})
+        try:
+            with urllib.request.urlopen(req, timeout=config.OVERPASS_TIMEOUT_S) as r:
+                return json.loads(r.read().decode("utf-8"))
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as e:
+            last = e
+            continue
+    raise RoutingError("Map search is not reachable right now")
+
+
+# ---------------------------------------------------------------------------
+# Recorded paths ("Record a path"): walk a path once, be guided along it later
+# ---------------------------------------------------------------------------
+def _load_paths():
+    try:
+        return json.loads(config.PATHS_FILE.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        return {}
+
+
+def save_path(name, points):
+    """points = [[lat, lon], ...] in walking order. Also saves the END as a place,
+    so saying its name later finds it like any other saved place."""
+    name = clean_name(name)
+    if not name:
+        raise RoutingError("Please give the path a name")
+    pts = _thin([[float(a), float(b)] for a, b in points], config.PATH_MIN_STEP_M)
+    if len(pts) < 2 or path_length(pts) < config.PATH_MIN_LENGTH_M:
+        raise RoutingError("The recorded path is too short. Walk a bit further while recording")
+    with _lock:
+        paths = _load_paths()
+        paths[name] = {"points": pts, "length_m": round(path_length(pts)),
+                       "saved": time.strftime("%Y-%m-%d %H:%M")}
+        config.PATHS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = config.PATHS_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(paths, indent=1), encoding="utf-8")
+        tmp.replace(config.PATHS_FILE)
+        places = [p for p in _load_places() if p["name"].lower() != name.lower()]
+        places.append({"name": name, "lat": pts[-1][0], "lon": pts[-1][1], "path": name,
+                       "saved": time.strftime("%Y-%m-%d %H:%M")})
+        _save_places(places)
+    return name, round(path_length(pts))
+
+
+def list_paths():
+    return [{"name": k, "length_m": v["length_m"], "saved": v.get("saved")} for k, v in _load_paths().items()]
+
+
+def delete_path(name):
+    with _lock:
+        paths = _load_paths()
+        if name not in paths:
+            return False
+        del paths[name]
+        config.PATHS_FILE.write_text(json.dumps(paths, indent=1), encoding="utf-8")
+        _save_places([p for p in _load_places() if p.get("path") != name])
+    return True
+
+
+def path_length(pts):
+    return sum(distance_m(*pts[i], *pts[i + 1]) for i in range(len(pts) - 1))
+
+
+def _thin(pts, min_step):
+    out = [pts[0]]
+    for p in pts[1:]:
+        if distance_m(*out[-1], *p) >= min_step:
+            out.append(p)
+    if len(pts) > 1 and out[-1] != pts[-1]:
+        out.append(pts[-1])
+    return out
+
+
+def _simplify(coords, tol_m):
+    """Douglas-Peucker on [lat, lon] points -> indices of the points to keep."""
+    if len(coords) < 3:
+        return list(range(len(coords)))
+    lat0 = coords[0][0]
+    kx = 111320 * math.cos(math.radians(lat0))
+    xy = [((c[1] - coords[0][1]) * kx, (c[0] - lat0) * 111320) for c in coords]
+
+    def rdp(a, b):
+        (x1, y1), (x2, y2) = xy[a], xy[b]
+        dx, dy = x2 - x1, y2 - y1
+        norm = math.hypot(dx, dy) or 1e-9
+        best, idx = 0.0, None
+        for i in range(a + 1, b):
+            d = abs(dy * (xy[i][0] - x1) - dx * (xy[i][1] - y1)) / norm
+            if d > best:
+                best, idx = d, i
+        if idx is None or best < tol_m:
+            return [a, b]
+        return rdp(a, idx)[:-1] + rdp(idx, b)
+
+    return rdp(0, len(coords) - 1)
+
+
+def _turn_word(delta):
+    a = abs(delta)
+    side = "right" if delta > 0 else "left"
+    if a < 60:
+        return f"slight {side}", (5 if delta > 0 else 4)
+    if a > 140:
+        return "u-turn", 9
+    return side, (1 if delta > 0 else 0)
+
+
+def path_route(from_lat, from_lon, path_name):
+    """Route that follows a recorded path from where you are now. Walks it
+    backwards if you are nearer its end. Turns are found where the path
+    changes direction by more than PATH_TURN_DEG."""
+    paths = _load_paths()
+    if path_name not in paths:
+        raise RoutingError("That recorded path was not found")
+    pts = paths[path_name]["points"]
+    # which end are we nearer? (lets one recording work in both directions)
+    if distance_m(from_lat, from_lon, *pts[-1]) < distance_m(from_lat, from_lon, *pts[0]):
+        pts = pts[::-1]
+        to_name = "the start of " + path_name
+    else:
+        to_name = path_name
+    i0 = min(range(len(pts)), key=lambda i: distance_m(from_lat, from_lon, *pts[i]))
+    if i0 == len(pts) - 1:
+        raise RoutingError(f"You are already at {to_name}")
+    off = distance_m(from_lat, from_lon, *pts[i0])
+    coords = ([[from_lat, from_lon]] if off > 3 else []) + pts[i0:]
+    coords = _thin(coords, 2.0)
+    # cumulative distance along the path
+    cum = [0.0]
+    for i in range(1, len(coords)):
+        cum.append(cum[-1] + distance_m(*coords[i - 1], *coords[i]))
+    total = cum[-1]
+
+    # GPS wobbles by a few metres, so first SIMPLIFY the line (Douglas-Peucker):
+    # keep only the points where it really bends by more than PATH_SIMPLIFY_M.
+    key = _simplify(coords, config.PATH_SIMPLIFY_M)
+    turns = []
+    for k in range(1, len(key) - 1):
+        i_prev, i, i_next = key[k - 1], key[k], key[k + 1]
+        if cum[i] - cum[i_prev] < 4 or cum[i_next] - cum[i] < 4:
+            continue                                   # tiny zig-zag, not a real turn
+        b1 = bearing_deg(*coords[i_prev], *coords[i])
+        b2 = bearing_deg(*coords[i], *coords[i_next])
+        delta = (b2 - b1 + 540) % 360 - 180
+        if abs(delta) >= config.PATH_TURN_DEG:
+            turns.append((i, delta))
+
+    first_key = key[1] if len(key) > 1 else len(coords) - 1
+    start_b = bearing_deg(*coords[0], *coords[first_key])
+    # distances measured along the SIMPLIFIED line (the wobbly raw points make
+    # the path look ~20% longer than it is)
+    kcum = {key[0]: 0.0}
+    for a_, b_ in zip(key, key[1:]):
+        kcum[b_] = kcum[a_] + distance_m(*coords[a_], *coords[b_])
+    total = kcum[key[-1]]
+    marks = [(0, None)] + turns + [(len(coords) - 1, None)]
+    steps = []
+    for k, (i, delta) in enumerate(marks[:-1]):
+        nxt = marks[k + 1][0]
+        seg = round(kcum[nxt] - kcum[i])
+        if delta is None:
+            ins, typ, turn = f"Head {compass_word(start_b)} along the recorded path", 11, "depart"
+        else:
+            turn, typ = _turn_word(delta)
+            ins = "Make a u-turn" if typ == 9 else f"Turn {turn}"
+        steps.append({"instruction": ins, "name": "", "type": typ, "turn": turn, "distance_m": seg,
+                      "duration_s": round(seg / 1.2), "lat": coords[i][0], "lon": coords[i][1],
+                      "way_points": [i, nxt]})
+    end = len(coords) - 1
+    steps.append({"instruction": f"Arrive at {to_name}", "name": "", "type": 10, "turn": "arrive",
+                  "distance_m": 0, "duration_s": 0, "lat": coords[end][0], "lon": coords[end][1],
+                  "way_points": [end, end]})
+    route = {"to": {"name": to_name, "lat": coords[end][0], "lon": coords[end][1]},
+             "from": {"lat": from_lat, "lon": from_lon}, "recorded": True, "path": path_name,
+             "distance_m": round(total), "duration_s": round(total / 1.2), "coords": coords, "steps": steps}
+    route["summary"] = (f"Following your recorded path to {to_name}: {say_distance(total)}, "
+                        f"{len(turns)} turn{'s' if len(turns) != 1 else ''}. " + spoken_step(steps[0]))
+    if off > 25:
+        route["summary"] += f" The path starts {say_distance(off)} from you."
+    return route
 
 
 # ORS step "type" numbers -> short words (used for speech in Part 7)
@@ -244,12 +556,56 @@ STEP_TYPES = {0: "left", 1: "right", 2: "sharp left", 3: "sharp right", 4: "slig
               9: "u-turn", 10: "arrive", 11: "depart", 12: "keep left", 13: "keep right"}
 
 
+last_route_errors = []          # why the map services failed last time (for the laptop log)
+
+
 def walking_route(from_lat, from_lon, to_lat, to_lon, to_name="destination"):
     """Walking route with turn-by-turn steps.
-    Returns {distance_m, duration_s, coords [[lat,lon],...], steps [...], summary}."""
+    Returns {distance_m, duration_s, coords [[lat,lon],...], steps [...], summary}.
+
+    Tries, in order:  OpenRouteService (your key)  ->  OSRM foot router (free,
+    no key)  ->  straight compass guidance (if the place is within walking
+    distance). So a route service being down never leaves the user stuck."""
+    global last_route_errors
     straight = distance_m(from_lat, from_lon, to_lat, to_lon)
     if straight < config.ARRIVED_RADIUS_M:
         raise RoutingError(f"You are already at {to_name}")
+    errors, route = [], None
+    for provider, fn in (("ORS", _ors_route), ("OSRM", _osrm_route)):
+        try:
+            route = fn(from_lat, from_lon, to_lat, to_lon, to_name)
+            route["provider"] = provider
+            break
+        except RoutingError as e:
+            errors.append(f"{provider}: {e}" + (f" ({e.detail})" if e.detail else ""))
+    last_route_errors = errors
+    if route is None:
+        if straight <= config.WALK_MAX_KM * 1000:
+            r = direct_route(from_lat, from_lon, to_lat, to_lon, to_name)
+            r["fallback"] = True
+            r["summary"] = ("Map routes are not available right now. " +
+                            r["summary"].replace(" There is no mapped path here, so I will guide you straight towards it.",
+                                                 " I will guide you by direction."))
+            return r
+        raise RoutingError("Route services are not reachable. Check the laptop's internet")
+    dist = route["distance_m"]
+    if straight <= config.DIRECT_MAX_M and dist > config.DETOUR_FACTOR * straight + 50:
+        # e.g. 57 m away but the map route is 750 m round the outside: the paths
+        # inside this campus / apartment complex are not on the map
+        return direct_route(from_lat, from_lon, to_lat, to_lon, to_name, map_route_m=dist)
+    return route
+
+
+def _make_route(from_lat, from_lon, to_lat, to_lon, to_name, coords, steps, dist, dur):
+    route = {"to": {"name": to_name, "lat": to_lat, "lon": to_lon},
+             "from": {"lat": from_lat, "lon": from_lon},
+             "distance_m": round(dist), "duration_s": round(dur),
+             "coords": coords, "steps": steps}
+    route["summary"] = route_summary(route)
+    return route
+
+
+def _ors_route(from_lat, from_lon, to_lat, to_lon, to_name):
     body = {"coordinates": [[from_lon, from_lat], [to_lon, to_lat]],
             "instructions": True, "language": "en", "units": "m",
             "radiuses": [config.ROUTE_SNAP_RADIUS_M, config.ROUTE_SNAP_RADIUS_M]}
@@ -278,16 +634,57 @@ def walking_route(from_lat, from_lon, to_lat, to_lon, to_name="destination"):
             })
     dist = summ.get("distance", sum(s["distance_m"] for s in steps))
     dur = summ.get("duration", dist / 1.2)
-    if straight <= config.DIRECT_MAX_M and dist > config.DETOUR_FACTOR * straight + 50:
-        # e.g. 57 m away but the map route is 750 m round the outside: the paths
-        # inside this campus / apartment complex are not on the map
-        return direct_route(from_lat, from_lon, to_lat, to_lon, to_name, map_route_m=dist)
-    route = {"to": {"name": to_name, "lat": to_lat, "lon": to_lon},
-             "from": {"lat": from_lat, "lon": from_lon},
-             "distance_m": round(dist), "duration_s": round(dur),
-             "coords": coords, "steps": steps}
-    route["summary"] = route_summary(route)
-    return route
+    return _make_route(from_lat, from_lon, to_lat, to_lon, to_name, coords, steps, dist, dur)
+
+
+# ---------------------------------------------------------------------------
+# Backup router: OSRM "foot" server run by FOSSGIS (free, no key, OSM data)
+# ---------------------------------------------------------------------------
+OSRM_FOOT_URLS = ["https://routing.openstreetmap.de/routed-foot/route/v1/driving/"]
+OSRM_MOD = {"left": 0, "right": 1, "sharp left": 2, "sharp right": 3, "slight left": 4,
+            "slight right": 5, "straight": 6, "uturn": 9}
+
+
+def _osrm_route(from_lat, from_lon, to_lat, to_lon, to_name):
+    q = (f"{from_lon:.6f},{from_lat:.6f};{to_lon:.6f},{to_lat:.6f}"
+         "?overview=full&geometries=geojson&steps=true")
+    last = None
+    for base in OSRM_FOOT_URLS:
+        req = urllib.request.Request(base + q, headers={"User-Agent": "SmartNav-student-project (navigation aid)"})
+        try:
+            with urllib.request.urlopen(req, timeout=config.ORS_TIMEOUT_S) as r:
+                data = json.loads(r.read().decode("utf-8"))
+            break
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as e:
+            last = e
+    else:
+        raise RoutingError("Backup route service not reachable", detail=_why(last))
+    if data.get("code") != "Ok" or not data.get("routes"):
+        raise RoutingError("No walking route found to that place", detail=str(data.get("code")))
+    rt = data["routes"][0]
+    coords = [[c[1], c[0]] for c in rt["geometry"]["coordinates"]]
+    steps = []
+    for s in rt["legs"][0]["steps"]:
+        m = s.get("maneuver", {})
+        lon, lat = m.get("location", [coords[0][1], coords[0][0]])
+        idx = min(range(len(coords)), key=lambda k: (coords[k][0] - lat) ** 2 + (coords[k][1] - lon) ** 2)
+        kind, mod, name = m.get("type", ""), m.get("modifier", "straight"), s.get("name", "")
+        if kind == "depart":
+            typ, text = 11, f"Head {compass_word(m.get('bearing_after', 0))}" + (f" on {name}" if name else "")
+        elif kind == "arrive":
+            typ, text = 10, "Arrive at your destination"
+        elif kind in ("roundabout", "rotary"):
+            typ, text = 7, "Enter the roundabout" + (f" and take exit {m['exit']}" if m.get("exit") else "")
+        else:
+            typ = OSRM_MOD.get(mod, 6)
+            text = ("Continue straight" if typ == 6 else "Make a u-turn" if typ == 9 else f"Turn {mod}")
+            text += f" onto {name}" if name else ""
+        steps.append({"instruction": text, "name": name, "type": typ, "turn": STEP_TYPES.get(typ, ""),
+                      "distance_m": round(s.get("distance", 0)), "duration_s": round(s.get("duration", 0)),
+                      "lat": lat, "lon": lon, "way_points": [idx, idx]})
+    # OSRM's foot "duration" uses ~5 km/h; keep it
+    return _make_route(from_lat, from_lon, to_lat, to_lon, to_name, coords, steps,
+                       rt.get("distance", 0), rt.get("duration", rt.get("distance", 0) / 1.2))
 
 
 COMPASS = ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"]

@@ -172,3 +172,54 @@ def _shape_ok(det):
         return True
     x1, y1, x2, y2 = det["box"]
     return (x2 - x1) <= config.PERSON_MAX_ASPECT * (y2 - y1)
+
+
+class DoorDetector:
+    """
+    Part 7: finds DOORS. Normal YOLO (COCO) has no "door" class, so this uses
+    an open-vocabulary model (YOLO-World / YOLOE) exported with the single
+    class "door". Works with either: their first output starts with
+    4 box numbers + one score per class, exactly like normal YOLO.
+    """
+
+    def __init__(self, model_path, threads=None):
+        opts = ort.SessionOptions()
+        opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        threads = config.YOLO_THREADS if threads is None else threads
+        if threads:
+            opts.intra_op_num_threads = threads
+        opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
+        self.session = ort.InferenceSession(str(model_path), opts, providers=["CPUExecutionProvider"])
+        inp = self.session.get_inputs()[0]
+        self.input_name = inp.name
+        self.size = int(inp.shape[2])
+        meta = self.session.get_modelmeta().custom_metadata_map
+        self.names = ast.literal_eval(meta["names"]) if "names" in meta else {0: "door"}
+        self.nc = len(self.names)
+        self.session.run(None, {self.input_name: np.zeros((1, 3, self.size, self.size), np.float32)})
+
+    _letterbox = YoloDetector._letterbox
+
+    def detect(self, frame):
+        """-> (list of {label:'door', conf, box:[x1,y1,x2,y2] pixels}, ms)"""
+        t0 = time.perf_counter()
+        blob, scale, pad_x, pad_y = self._letterbox(frame)
+        out = self.session.run(None, {self.input_name: blob})[0][0]      # (4 + nc [+ masks], 8400)
+        preds = out[:4 + self.nc].T
+        scores = preds[:, 4:].max(axis=1)
+        keep = scores >= config.DOOR_CONF
+        dets = []
+        if keep.any():
+            cx, cy, bw, bh = preds[keep, :4].T
+            sc = scores[keep]
+            fh, fw = frame.shape[:2]
+            x1 = np.clip((cx - bw / 2 - pad_x) / scale, 0, fw)
+            y1 = np.clip((cy - bh / 2 - pad_y) / scale, 0, fh)
+            x2 = np.clip((cx + bw / 2 - pad_x) / scale, 0, fw)
+            y2 = np.clip((cy + bh / 2 - pad_y) / scale, 0, fh)
+            idx = cv2.dnn.NMSBoxes(np.stack([x1, y1, x2 - x1, y2 - y1], 1).tolist(), sc.tolist(),
+                                   config.DOOR_CONF, config.NMS_IOU)
+            dets = [{"label": "door", "conf": float(sc[i]),
+                     "box": [float(x1[i]), float(y1[i]), float(x2[i]), float(y2[i])]}
+                    for i in np.array(idx).flatten()]
+        return dets, (time.perf_counter() - t0) * 1000

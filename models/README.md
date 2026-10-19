@@ -8,6 +8,7 @@ Large AI model files go here. They are NOT stored in Git (too big).
 | `yolov8n.onnx` | Part 2 (fallback) | Your old Smart_Navigation folder |
 | `depth_indoor.onnx` | Part 3 | `tools\export_depth.py indoor <hypersim .pth>` (see below) |
 | `depth_outdoor.onnx` | Part 3 (outdoor) | `tools\export_depth.py outdoor <vkitti .pth>` (see below) |
+| `door.onnx` | Part 7 (optional) | YOLOE-11s exported with the single class "door" (sent ready-made, 39 MB) |
 
 ## Depth models: where the .pth files come from
 
@@ -25,3 +26,13 @@ Then (PowerShell, inside C:\Projects\SmartNav, using your yolo_env python):
 
 Licence note: the Small (vits) Depth Anything V2 models and code are Apache-2.0.
 (The Base/Large models are non-commercial - we do not use them; they are also far too slow on CPU.)
+
+## Door model (optional)
+`door.onnx` = Ultralytics YOLOE-11s (open-vocabulary YOLO) exported with the text prompt "door":
+```
+from ultralytics import YOLOE
+m = YOLOE("yoloe-11s-seg.pt"); m.set_classes(["door"], m.get_text_pe(["door"]))
+m.export(format="onnx", imgsz=640, opset=12)      # -> rename to models\door.onnx
+```
+(Needs a recent ultralytics; the first run downloads a ~600 MB text model. That is why the ready-made 39 MB file is easier.)
+Licence: Ultralytics models (YOLOv8, YOLOE) are AGPL-3.0, fine for this academic project.

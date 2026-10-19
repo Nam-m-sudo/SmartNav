@@ -74,10 +74,23 @@ class FloorTracker:
         return self.normal, self.scale, self.height
 
 
+_fov_long_deg = config.CAMERA_FOV_LONG_DEG
+
+
+def set_fov(deg):
+    """Field of view (long side) of the camera that took the current frame."""
+    global _fov_long_deg
+    _fov_long_deg = float(deg or config.CAMERA_FOV_LONG_DEG)
+
+
+def get_fov():
+    return _fov_long_deg
+
+
 def focal_px(depth_shape):
-    """Approximate focal length (pixels) from the phone camera's field of view."""
+    """Approximate focal length (pixels) from the camera's field of view."""
     long_side = max(depth_shape)
-    return (long_side / 2) / math.tan(math.radians(config.CAMERA_FOV_LONG_DEG) / 2)
+    return (long_side / 2) / math.tan(math.radians(_fov_long_deg) / 2)
 
 
 def backproject(depth, step):
@@ -215,6 +228,7 @@ def analyze(depth, floor_tracker):
             f0 = np.percentile(fwd[near_obs], 5)
             band = near_obs & (fwd < f0 + 0.25)
             if (band.sum() >= config.MIN_OBSTACLE_POINTS and np.percentile(height[band], 90) < config.STEP_MAX_HEIGHT_M
+                    and np.median(height[band]) >= config.STEP_MIN_HEIGHT_M.get(floor_tracker.mode, 0.12)
                     and coverage(band) >= config.DROP_MIN_COVERAGE):
                 step_up = float(f0)
 
@@ -223,7 +237,10 @@ def analyze(depth, floor_tracker):
     # Directions are limited to what the camera can see (portrait phone sees
     # only about +-19 degrees to each side).
     headings = []
-    for deg in config.HEADINGS_DEG:
+    # a wide view (landscape, or the 0.5x lens) can check wider directions
+    half_view = math.degrees(math.atan((w / 2) / focal_px(depth.shape)))
+    heading_set = config.HEADINGS_DEG_LANDSCAPE if half_view >= 31 else config.HEADINGS_DEG
+    for deg in heading_set:
         a = math.radians(deg)
         f2 = fwd * math.cos(a) + side * math.sin(a)       # distance along that direction
         s2 = side * math.cos(a) - fwd * math.sin(a)       # sideways offset from it

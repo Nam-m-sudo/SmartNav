@@ -22,6 +22,7 @@ const startBtn = $("startBtn");
 const state = {
   running: false,
   glasses: false,          // true = listen-only mode
+  lens: "normal",          // lens actually in use: "wide" (0.5x) or "normal" (1x)
   stream: null,
   wakeLock: null,
   canvas: document.createElement("canvas"),
@@ -38,7 +39,7 @@ const state = {
 // ---------------------------------------------------------------------------
 const SETTINGS_KEY = "smartnav.voice";
 const settings = Object.assign(
-  { enabled: true, rate: 1.05, detail: "full", reassureS: 15, beeps: true },
+  { enabled: true, rate: 1.05, detail: "full", reassureS: 15, beeps: true, lens: "wide" },
   loadSettings());
 
 function loadSettings() {
@@ -77,6 +78,7 @@ document.querySelectorAll(".seg").forEach((seg) => {
     applySettings();
     speaker.unlock();
     speaker.say(b.textContent, 1);           // spoken confirmation of the choice
+    if (seg.dataset.key === "lens" && state.running && !state.glasses) switchLens();
   });
 });
 
@@ -131,15 +133,59 @@ function updateStats(result, rtt, bytes) {
 // ---------------------------------------------------------------------------
 // Camera (phone mode)
 // ---------------------------------------------------------------------------
+const CAM_SIZE = { width: { ideal: 1280 }, height: { ideal: 720 } };
+
+/** Back camera. With the "Wide" setting, use the 0.5x ultra-wide lens if the
+ *  phone has one: it sees about 1.5x more to the sides (walls, gaps, people
+ *  coming from the side) - the narrow 1x view was cutting most things off. */
 async function openCamera() {
-  const stream = await navigator.mediaDevices.getUserMedia({
-    audio: false,
-    video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } },
-  });
+  let stream = await navigator.mediaDevices.getUserMedia({
+    audio: false, video: Object.assign({ facingMode: { ideal: "environment" } }, CAM_SIZE) });
+  state.lens = "normal";
+  if (settings.lens === "wide") {
+    try {
+      // iPhone: the ultra-wide lens is its own camera ("Back Ultra Wide Camera").
+      // (labels are only readable after camera permission - that is why we opened one first)
+      const cams = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "videoinput");
+      const uw = cams.find((d) => /ultra\s*-?\s*wide/i.test(d.label) && !/front/i.test(d.label));
+      if (uw) {
+        const wide = await navigator.mediaDevices.getUserMedia({
+          audio: false, video: Object.assign({ deviceId: { exact: uw.deviceId } }, CAM_SIZE) });
+        stream.getTracks().forEach((t) => t.stop());
+        stream = wide;
+        state.lens = "wide";
+      } else {
+        // Android Chrome: some phones offer zoom below 1x on the normal camera
+        const track = stream.getVideoTracks()[0];
+        const caps = track.getCapabilities ? track.getCapabilities() : {};
+        if (caps.zoom && caps.zoom.min < 0.9) {
+          await track.applyConstraints({ advanced: [{ zoom: Math.max(caps.zoom.min, 0.5) }] });
+          state.lens = "wide";
+        }
+      }
+    } catch (e) { console.warn("wide lens:", e); }
+    if (state.lens !== "wide") showWarning("This phone's browser does not offer the 0.5x wide lens - using the normal camera.");
+  }
   video.srcObject = stream;
   await video.play();
   $("previewHint").hidden = true;
+  showLens();
   return stream;
+}
+
+function showLens() {
+  const chip = $("camChip");
+  if (chip && !state.glasses) chip.textContent = state.lens === "wide" ? "Phone camera · 0.5x" : "Phone camera · 1x";
+}
+
+async function switchLens() {
+  try {
+    if (state.stream) state.stream.getTracks().forEach((t) => t.stop());
+    state.stream = await openCamera();
+    speaker.say(state.lens === "wide" ? "Wide lens on" : "Normal lens on", 1);
+  } catch (e) {
+    showWarning("Camera could not restart: <b>" + e.name + "</b>. Tap Stop, then Start.");
+  }
 }
 
 function grabFrame() {
@@ -204,7 +250,8 @@ async function sendLoop() {
     try {
       const resp = await fetch("/api/frame", {
         method: "POST",
-        headers: { "Content-Type": "image/jpeg", "X-Round-Trip-Ms": String(Math.round(state.lastRtt)) },
+        headers: { "Content-Type": "image/jpeg", "X-Round-Trip-Ms": String(Math.round(state.lastRtt)),
+                   "X-Lens": state.lens },
         body: blob,
         cache: "no-store",
       });
@@ -274,6 +321,8 @@ function handleResult(result) {
   const objects = result.objects || [];
   if (!state.glasses) drawBoxes(objects);     // glasses mode shows the laptop's own drawing
   const g = result.guidance;
+  // remembered so route instructions can wait while an obstacle is being announced
+  window.smartnavObstacle = { urgency: g ? g.urgency : 0, t: performance.now() };
   if (g) {
     setGuidance(g.say, g.urgency);
     announcer.onGuidance(g, performance.now() / 1000);

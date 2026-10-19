@@ -20,6 +20,8 @@ Laptop = brain (YOLO + Depth Anything + path planner + maps).
 | `tools/export_depth.py` | Converts a Depth Anything .pth into .onnx (indoor / outdoor) |
 | `server/routing.py` | Outdoor: saved places, place search and walking routes (OpenRouteService) |
 | `web/outdoor.js` | Outdoor screen: GPS, "Where to?", saved places, route map |
+| `web/navigate.js` | Turn-by-turn navigator + compass ("In 30 metres, turn left") |
+| `web/navui.js` | Connects navigator, Record a path, tap-the-map to the phone page |
 | `web/voice.js` | Voice rules: when to speak, repeats, what interrupts what |
 | `server/camera_sources.py` | Phone / webcam / WiFi-camera input (swappable) |
 | `server/stats.py` | FPS + delay numbers, saved to `logs/` as CSV |
@@ -67,7 +69,8 @@ Open the phone page as usual. It shows **Glasses camera** at the top, sends no p
 - **Start / Stop**: the big button. Guidance is spoken automatically.
 - **Repeat** (or tap the instruction box): says the last instruction again.
 - **What's around?**: lists what is seen, with distance and side.
-- **Voice settings**: on/off, speed, Full or Short words, "Keep going" reminder, beep before Stop. Saved on the phone.
+- **Settings**: camera lens (**Wide 0.5x**, default, or Normal 1x), voice on/off, speed, Full or Short words, "Keep going" reminder, beep before Stop. Saved on the phone.
+- **Wide 0.5x lens**: uses the phone's ultra-wide camera (iPhone: "Back Ultra Wide Camera"). It sees about ±34° to the sides held upright, instead of ±20°, so walls, side gaps and people coming from the side are noticed. The top chip shows the lens in use (`Phone camera · 0.5x`). If the browser does not offer the ultra-wide lens, the app says so and uses 1x.
 - iPhone: switch Silent mode off, or the voice may not play.
 
 Voice rules: "Stop" cuts in at once, with a beep, and repeats every 2.5 s. A turn is said once and repeated every 5 s, or sooner if the obstacle gets 0.6 m closer. "Keep going" is said once when the path clears, then as a reminder every 15 s.
@@ -103,10 +106,29 @@ python tests\check_server.py
    - **🎤 Where to?** and say a place ("Main gate"), or type it and tap **Search**
    - **📍 Save this place**: stand at a spot, type or say a name. Saved places are found first, even with small speech mistakes.
    - The route is spoken (distance, minutes, first step) and drawn on the map.
+- **If OpenRouteService is down or slow**, the laptop automatically uses a free backup route service (OSRM, OpenStreetMap data, no key). If both are down and the place is within 3 km, it guides you by compass direction. The laptop window shows which one was used and why the others failed: `[route] ... (map route via OSRM)`.
+- `python tests\check_ors.py` checks the key, place search, OpenRouteService AND the backup router, and prints the real reason when one fails (timed out, DNS, SSL ...).
 - Saved places are stored in `data\places.json` (not in Git).
 - Walking outside, away from the laptop: run `start_tunnel.bat`, then open the trycloudflare link on the phone using mobile data.
 - GPS needs open sky. Indoors or next to tall buildings it can be 20–50 m off.
 - Outdoor depth model: until `models\depth_outdoor.onnx` exists, Outdoor mode keeps using the indoor depth model, so obstacle warnings stay on.
+
+## Outdoor navigation (Part 7)
+- After a route is found, just walk: it speaks **"In 30 metres, turn left onto …"**, then **"Turn left now"**, and **"You have arrived"**.
+- **Obstacles always win.** While "Stop" or another obstacle warning is being said, route instructions wait.
+- **Off the route** for 3 GPS fixes: "You are off the route. Finding a new route" (automatic).
+- **Facing the wrong way** (compass): "You are facing the wrong way. Turn around."
+- **Weak GPS** (worse than ±40 m, e.g. under a canopy): "Route paused. Obstacle guidance continues". It resumes by itself.
+- **Nearby place with no mapped path:** compass guidance, e.g. "Tower four entrance, 40 metres, slightly right".
+- **Record a path** (college campus): tap ⏺ **Record a path**, walk to the place, tap ■ **Stop and save**, and give it a name. Later say that name in Where to: it guides along exactly that path, in either direction, with its turns.
+- **Tap the map** on any point: **Save as place** or **Go here**.
+- **Search** now also looks through OpenStreetMap names around you (Overpass), so "Nayandahalli metro", "Starbucks" and "Divinity Mall" are found nearby.
+- **Hold the phone sideways** (landscape) to see wider (about ±32° instead of ±19°). Side gaps are noticed earlier.
+- iPhone: allow **Motion & Orientation** when asked (needed for the compass).
+
+## Door detection (Part 7)
+"Door ahead. Open the door to continue": said **once**, only for a door in the middle of your path that is close and is what blocks you.
+Needs `models\door.onnx`. Switch it off with `DOOR_DETECTION = False` in `server/config.py`. It runs in the background on its own 2 threads, so walking guidance never waits for it (no stutter every 3rd frame).
 
 ## Progress
 - [x] Part 1 — Foundation: phone ↔ laptop streaming, HTTPS, latency stats
@@ -115,5 +137,5 @@ python tests\check_server.py
 - [x] Part 4 — Free-space planner (keep going / slightly left-right / turn / stop / steps)
 - [x] Part 5 — Voice guidance, finished phone app, glasses (listen-only) mode
 - [x] Part 6 — Outdoor route setup (OpenRouteService, saved places, voice destination, map)
-- [ ] Part 7 — Outdoor navigation
+- [x] Part 7 — Turn-by-turn navigation, compass, record a path, map search, door detection
 - [ ] Part 8 — Testing & polish

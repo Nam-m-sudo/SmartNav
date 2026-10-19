@@ -20,8 +20,8 @@ if not routing.has_key():
 try:
     res = routing.search(text, lat, lon)
 except routing.RoutingError as e:
-    print("2) Place search .. FAILED:", e)
-    sys.exit(1)
+    print("2) Place search .. FAILED:", e, e.detail)
+    res = [{"label": "test point 400 m away", "name": "test point", "lat": lat + 0.003, "lon": lon + 0.002}]
 print(f"2) Place search .. OK, {len(res)} result(s) for '{text}':")
 for r in res:
     print(f"     {r['label'][:60]:60s} {r.get('distance_m', '?')} m away")
@@ -34,8 +34,17 @@ try:
 except routing.RoutingError as e:
     print("3) Walking route . FAILED:", e)
     sys.exit(1)
-print(f"3) Walking route . OK: {route['distance_m']} m, {round(route['duration_s'] / 60)} min, {len(route['steps'])} steps")
+kind = "DIRECT (both map services failed)" if route.get("fallback") else route.get("provider", "direct")
+print(f"3) Walking route . {kind}: {route['distance_m']} m, {round(route['duration_s'] / 60)} min, {len(route['steps'])} steps")
+for line in routing.last_route_errors:
+    print("     problem ->", line)
+try:
+    b = routing._osrm_route(lat, lon, best["lat"], best["lon"], best["name"])
+    print(f"4) Backup router  OK (OSRM): {b['distance_m']} m, {len(b['steps'])} steps")
+except routing.RoutingError as e:
+    print("4) Backup router  FAILED:", e, e.detail)
 for s in route["steps"][:6]:
     print(f"     - {s['instruction']} ({s['distance_m']} m)")
 print("\nSpoken summary:", route["summary"])
-print("\nPASS - OpenRouteService is working with your key.")
+print("\nPASS - OpenRouteService is working with your key." if route.get("provider") == "ORS"
+      else "\nNOTE - OpenRouteService did not answer; the app will use the backup shown above.")

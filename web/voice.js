@@ -81,7 +81,9 @@ class Announcer {
       const quiet = now - Math.max(this.endedAt, this.spokenAt);   // silence so far
       let gap = this.opts.repeatS[g.urgency] || 6;
       if (g.urgency === DANGER && now - this.cmdSince > this.opts.longStopS) gap = this.opts.longStopRepeatS;
-      if (g.urgency === CLEAR) {
+      if (g.no_repeat) {
+        say = false;                        // e.g. "Door ahead. Open the door" - said once only
+      } else if (g.urgency === CLEAR) {
         say = this.opts.reassureS > 0 && since >= this.opts.reassureS;
       } else if (this.endedAt < this.spokenAt && since < 8) {
         say = false;                        // still saying the last one - never pile up repeats
@@ -195,6 +197,20 @@ class Speaker {
       if (AC && !this.audio) this.audio = new AC();
       if (this.audio && this.audio.state === "suspended") this.audio.resume();
     } catch (e) { /* beeps are optional */ }
+  }
+
+  /** After the microphone was used, iPhone Safari keeps the audio in "recording"
+   *  mode and speech becomes very quiet. Playing a short silent sound and
+   *  restarting the speech engine switches it back to normal playback. */
+  resetAudio() {
+    try {
+      if (this.audio) { this.audio.close(); this.audio = null; }
+      this.unlock();
+      const a = new Audio("data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=");
+      a.play().catch(() => {});
+      if (this.ok) window.speechSynthesis.cancel();
+      this.current = null;
+    } catch (e) { /* best effort */ }
   }
 
   say(text, urgency = INFO) {

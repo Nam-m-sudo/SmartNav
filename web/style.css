@@ -146,6 +146,9 @@ main { flex: 1; display: flex; flex-direction: column; gap: 14px; padding: 14px 
 .steps { margin: 0; padding-left: 22px; line-height: 1.5; }
 .steps li.now { color: var(--gold); font-weight: 700; }
 
+.out-status { background: #3a281d; border-left: 5px solid var(--gold); border-radius: 10px; padding: 8px 12px; font-size: 1rem; line-height: 1.35; }
+.map-pick { background: #3a281d; border: 2px solid var(--gold); border-radius: 12px; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+.record-btn.recording { background: var(--bad); color: #fff; border-color: var(--bad); }
 body.outdoor-mode .preview { height: 26vh; min-height: 170px; }
 
 [hidden] { display: none !important; }

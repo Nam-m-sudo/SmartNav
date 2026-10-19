@@ -9,6 +9,7 @@ Part 4: free-space planner                 (which way to walk)            (next)
 app.py never changes when steps are added - it just calls process().
 """
 
+import math
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -18,7 +19,7 @@ import numpy as np
 import config
 import geometry
 from depth import DepthEstimator, colorize, object_distance
-from detection import YoloDetector
+from detection import DoorDetector, YoloDetector
 from planner import Planner
 from tracker import Tracker, direction_of
 
@@ -29,6 +30,7 @@ _floor = geometry.FloorTracker(config.DEPTH_MODE)
 _planner = Planner()
 _depth_models = {}
 _mode = config.DEPTH_MODE
+_planner.mode = _mode
 _distances = {}                 # track id -> smoothed distance (m)
 _last_frame_time = 0.0
 _pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="model")
@@ -49,6 +51,16 @@ def _get_depth_model(mode):
 
 
 _get_depth_model(_mode)
+
+# Part 7: door detector (optional - only if switched on AND the model file exists)
+_door = None
+if config.DOOR_DETECTION and config.DOOR_MODEL.exists():
+    print("[pipeline] loading door detector...")
+    _door = DoorDetector(config.DOOR_MODEL, threads=config.DOOR_THREADS)
+elif config.DOOR_DETECTION:
+    print("[pipeline] door detection: no models/door.onnx - skipped (see models/README.md)")
+_door_state = {"n": 0, "doors": [], "age": 99, "job": None}
+_door_pool = ThreadPoolExecutor(max_workers=1) if _door is not None else None
 print("[pipeline] ready")
 
 
@@ -67,6 +79,7 @@ def set_mode(mode):
         _mode = mode
         _floor.mode = _model_mode(mode)
         _floor.reset()
+        _planner.mode = mode
     return _mode
 
 
@@ -78,7 +91,7 @@ def get_mode():
     return _mode
 
 
-def process(frame, want_display=True):
+def process(frame, want_display=True, lens=None):
     """
     Returns (result, display_frame)
       result        -> dict sent back to the phone as JSON
@@ -86,12 +99,14 @@ def process(frame, want_display=True):
     """
     global _last_frame_time
     h, w = frame.shape[:2]
+    geometry.set_fov(config.LENS_FOV_LONG_DEG.get(lens, config.CAMERA_FOV_LONG_DEG))
     now = time.time()
     if now - _last_frame_time > 2.0:        # long gap = new session, forget the past
         _tracker.reset()
         _floor.reset()
         _planner.reset()
         _distances.clear()
+        _door_state.update(n=0, doors=[], age=99, job=None)
     _last_frame_time = now
 
     # --- run YOLO and depth (at the same time if enabled) -------------------
@@ -137,7 +152,16 @@ def process(frame, want_display=True):
                 dist = raw if prev is None else a * raw + (1 - a) * prev
                 _distances[t.id] = dist
         live_ids.add(t.id)
+        # size-based distance: a person filling the picture cannot be 2 m away
+        size_d = _size_distance(t.label, box, w, h)
+        eff = dist
+        if size_d is not None:
+            eff = size_d if eff is None else min(eff, size_d)
+        a_l, a_r = _box_angles(box, w, h)
         objects.append({
+            "size_m": round(size_d, 2) if size_d is not None else None,
+            "dist_eff": round(eff, 2) if eff is not None else None,
+            "angle_l": round(a_l, 1), "angle_r": round(a_r, 1),
             "id": t.id,
             "label": t.label,
             "conf": round(t.conf, 2),
@@ -173,13 +197,42 @@ def process(frame, want_display=True):
                     path["object_id"] = o["id"]
                     break
 
-    guidance = _planner.update(geo, objects)
-    display = draw(frame, objects, depth, geo, timing, guidance) if want_display else None
+    # --- doors (every Nth frame; remembered in between) ---------------------
+    doors = []
+    if _door is not None:
+        # The door model runs in the BACKGROUND: start it every Nth frame, use
+        # its answer when ready. The walking guidance never waits for it.
+        _door_state["n"] += 1
+        _door_state["age"] += 1
+        job = _door_state["job"]
+        if job is not None and job.done():
+            try:
+                (dets, timing["door_ms"]), (jh, jw) = job.result(), job.frame_size
+                _door_state["doors"] = [{"conf": round(d["conf"], 2),
+                                         "box": [round(d["box"][0] / jw, 4), round(d["box"][1] / jh, 4),
+                                                 round(d["box"][2] / jw, 4), round(d["box"][3] / jh, 4)]}
+                                        for d in dets]
+                _door_state["age"] = 0
+            except Exception as e:                          # never let doors break guidance
+                print("[pipeline] door detector error:", e)
+            _door_state["job"] = job = None
+        if job is None and _door_state["n"] % config.DOOR_EVERY_N_FRAMES == 0:
+            job = _door_pool.submit(_door.detect, frame.copy())
+            job.frame_size = (h, w)
+            _door_state["job"] = job
+        if _door_state["age"] <= config.DOOR_EVERY_N_FRAMES + 2:
+            doors = list(_door_state["doors"])
+    doors = _doors_from_yolo(objects, doors, path)
+
+    guidance = _planner.update(geo, objects, doors)
+    display = draw(frame, objects, depth, geo, timing, guidance, doors) if want_display else None
     result = {
         "width": w,
         "height": h,
         "mode": _mode,
+        "lens": lens or "normal",
         "objects": objects,
+        "doors": doors,
         "path": path,
         "headings": geo["headings"] if geo else None,
         "drop_nearest_m": geo["drop_nearest_m"] if geo else None,
@@ -188,6 +241,33 @@ def process(frame, want_display=True):
         "guidance": guidance,
     }
     return result, display
+
+
+def _focal(w, h):
+    return (max(w, h) / 2) / math.tan(math.radians(geometry.get_fov()) / 2)
+
+
+def _size_distance(label, box, w, h):
+    """Distance from apparent size (pinhole camera): d = f * real_height / height_in_pixels."""
+    H = config.SIZE_HEIGHTS_M.get(label)
+    if H is None:
+        return None
+    f = _focal(w, h)
+    bh = max((box[3] - box[1]) * h, 1.0)
+    d = f * H / bh
+    W = config.SIZE_WIDTHS_M.get(label)
+    if W:
+        d = min(d, f * W / max((box[2] - box[0]) * w, 1.0))
+    if box[1] < 0.02 and box[3] > 0.98:              # cut off at top AND bottom: right in front of you
+        d = min(d, config.CUT_BOTH_ENDS_M)
+    return d
+
+
+def _box_angles(box, w, h):
+    """Left/right edge of the box as walking directions (degrees, - = left)."""
+    f = _focal(w, h)
+    to_deg = lambda x: math.degrees(math.atan((x - 0.5) * w / f))
+    return to_deg(box[0]), to_deg(box[2])
 
 
 def _is_flat(geo, box):
@@ -209,7 +289,29 @@ _COLORS = {3: (60, 80, 240), 2: (40, 175, 230), 1: (200, 220, 235)}
 _URGENCY_COLORS = {0: (90, 190, 90), 1: (200, 200, 200), 2: (40, 175, 230), 3: (60, 60, 235)}
 
 
-def draw(frame, objects, depth, geo, timing, guidance=None):
+def _doors_from_yolo(objects, doors, path):
+    """YOLO (COCO) has no 'door' class and sometimes calls a door a
+    'refrigerator'. When the door model sees a door in the same place, use the
+    right name so the voice says 'Door', not 'Refrigerator'."""
+    if not config.DOOR_FROM_FRIDGE or not doors:
+        return doors
+    for o in objects:
+        if o["label"] == "refrigerator" and any(_overlap(o["box"], d["box"]) > 0.4 for d in doors):
+            o["label"] = "door"
+            if path and path.get("object_id") == o["id"]:
+                path["label"] = "door"
+    return doors
+
+
+def _overlap(a, b):
+    """Fraction of box a covered by box b."""
+    iw = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+    ih = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+    area = max(1e-6, (a[2] - a[0]) * (a[3] - a[1]))
+    return iw * ih / area
+
+
+def draw(frame, objects, depth, geo, timing, guidance=None, doors=None):
     cam = frame.copy()
     h, w = cam.shape[:2]
     font = max(0.45, min(h, w) / 800)
@@ -225,6 +327,11 @@ def draw(frame, objects, depth, geo, timing, guidance=None):
         ty = max(y1, th + 6)
         cv2.rectangle(cam, (x1, ty - th - 6), (x1 + tw + 6, ty), color, -1)
         cv2.putText(cam, text, (x1 + 3, ty - 4), cv2.FONT_HERSHEY_SIMPLEX, font, (20, 20, 20), 1, cv2.LINE_AA)
+    for d in (doors or []):
+        x1, y1, x2, y2 = (int(d["box"][0] * w), int(d["box"][1] * h), int(d["box"][2] * w), int(d["box"][3] * h))
+        cv2.rectangle(cam, (x1, y1), (x2, y2), (230, 120, 255), thick)
+        cv2.putText(cam, f"door {d['conf']:.2f}", (x1 + 3, max(y1 + 18, 18)), cv2.FONT_HERSHEY_SIMPLEX, font,
+                    (230, 120, 255), 2, cv2.LINE_AA)
     info = f"YOLO {timing.get('infer_ms', 0):.0f}ms"
     if "depth_ms" in timing:
         info += f"  depth {timing['depth_ms']:.0f}ms"

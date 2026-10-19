@@ -38,15 +38,15 @@ camera = None                # OpenCVSource when a WiFi/USB camera is used
 worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pipeline")
 
 
-def _process_and_publish(frame, source_name):
-    result, display = pipeline.process(frame, want_display=hub.viewers > 0)
+def _process_and_publish(frame, source_name, lens=None):
+    result, display = pipeline.process(frame, want_display=hub.viewers > 0, lens=lens)
     frame_id = hub.publish(frame, source_name, display)
     return result, frame_id
 
 
-def handle_frame(frame, source_name, upload_bytes=0, round_trip_ms=None):
+def handle_frame(frame, source_name, upload_bytes=0, round_trip_ms=None, lens=None):
     t0 = time.perf_counter()
-    result, frame_id = worker.submit(_process_and_publish, frame, source_name).result()
+    result, frame_id = worker.submit(_process_and_publish, frame, source_name, lens).result()
     server_ms = (time.perf_counter() - t0) * 1000
     h, w = frame.shape[:2]
     stats.record(frame_id, source_name, w, h, upload_bytes, server_ms, round_trip_ms)
@@ -108,7 +108,8 @@ def receive_frame():
         rtt = float(request.headers.get("X-Round-Trip-Ms", "0")) or None
     except ValueError:
         rtt = None
-    result = handle_frame(frame, "phone", len(data), rtt)
+    lens = request.headers.get("X-Lens", "normal")
+    result = handle_frame(frame, "phone", len(data), rtt, lens if lens in config.LENS_FOV_LONG_DEG else "normal")
     result["ok"] = True
     return jsonify(result)
 
@@ -181,10 +182,14 @@ def delete_place(name):
 def find():
     """?q=library&lat=..&lon=..  -> saved places first, then map search results"""
     q = request.args.get("q", "")
+    t0 = time.time()
     try:
         res = routing.find_destination(q, _f(request.args.get("lat")), _f(request.args.get("lon")))
     except routing.RoutingError as e:
+        print(f"[find] '{q}' -> ERROR: {e}")
         return _err(e, 502)
+    top = ", ".join(f"{r.get('label', r['name'])[:30]} ({r.get('distance_m', '?')} m)" for r in res[:3])
+    print(f"[find] '{q}' -> {len(res)} result(s) in {time.time() - t0:.1f} s: {top}")
     return jsonify({"ok": True, "query": routing.clean_name(q), "results": res})
 
 
@@ -197,14 +202,50 @@ def route():
     b = request.get_json(silent=True) or {}
     try:
         fr, to = b["from"], b["to"]
-        r = routing.walking_route(float(fr["lat"]), float(fr["lon"]), float(to["lat"]), float(to["lon"]),
-                                  to.get("name") or "your destination")
-    except (KeyError, TypeError, ValueError):
+        if to.get("path"):                       # a recorded path -> follow it exactly
+            r = routing.path_route(float(fr["lat"]), float(fr["lon"]), to["path"])
+        else:
+            r = routing.walking_route(float(fr["lat"]), float(fr["lon"]), float(to["lat"]), float(to["lon"]),
+                                      to.get("name") or "your destination")
+    except (KeyError, TypeError, ValueError) as e:
+        print(f"[route] bad request: {e}")
         return _err("from / to missing")
     except routing.RoutingError as e:
+        print(f"[route] to '{b.get('to', {}).get('name')}' -> ERROR: {e}" + (f" ({e.detail})" if e.detail else ""))
+        for line in routing.last_route_errors:
+            print(f"        {line}")
         return _err(e, 502)
+    except Exception as e:                       # never leave the phone guessing
+        print(f"[route] to '{b.get('to', {}).get('name')}' -> UNEXPECTED ERROR: {e!r}")
+        return _err("Route failed on the laptop", 500)
+    kind = ("direct - map services down" if r.get("fallback") else "direct" if r.get("direct")
+            else "recorded path" if r.get("recorded") else f"map route via {r.get('provider', 'ORS')}")
+    print(f"[route] to '{r['to']['name']}': {r['distance_m']} m, {len(r['steps'])} steps ({kind})")
+    if r.get("fallback") or r.get("provider") == "OSRM":
+        for line in routing.last_route_errors:
+            print(f"        {line}")
     current_route["route"] = r
     return jsonify({"ok": True, "route": r})
+
+
+@app.route("/api/paths", methods=["GET", "POST"])
+def paths():
+    """POST {name, points:[[lat,lon],...]} saves a recorded path; GET lists them."""
+    if request.method == "POST":
+        b = request.get_json(silent=True) or {}
+        try:
+            name, length = routing.save_path(b.get("name", ""), b.get("points") or [])
+        except (TypeError, ValueError):
+            return _err("points missing")
+        except routing.RoutingError as e:
+            return _err(e)
+        return jsonify({"ok": True, "name": name, "length_m": length})
+    return jsonify({"ok": True, "paths": routing.list_paths()})
+
+
+@app.route("/api/paths/<path:name>", methods=["DELETE"])
+def delete_path(name):
+    return jsonify({"ok": routing.delete_path(name)})
 
 
 @app.route("/api/stats")

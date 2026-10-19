@@ -167,7 +167,11 @@ OBJECT_DEPTH_PERCENTILE = 25
 DISTANCE_SMOOTHING = 0.4      # 0-1, how fast a tracked object's distance follows new readings
 
 # Camera geometry (used to find the floor). Phone main camera, 16:9 video:
-CAMERA_FOV_LONG_DEG = 65.0    # field of view along the LONG side of the picture
+CAMERA_FOV_LONG_DEG = 65.0    # field of view along the LONG side of the picture (normal 1x phone lens / webcam)
+# The phone tells us which lens it uses ("X-Lens" header). The 0.5x ultra-wide
+# lens sees much more to the sides - better for walking (walls, gaps, people
+# coming from the side) and closer to the wide camera planned for the glasses.
+LENS_FOV_LONG_DEG = {"normal": 65.0, "wide": 100.0}
 # (when the floor can't be seen, PHONE_HEIGHT_M and a level phone are assumed)
 
 # Floor finding (RANSAC plane fit)
@@ -198,6 +202,10 @@ DROP_BEYOND_CHECK_M = 1.5      # reflection check: floor reappearing within this
 DEEP_DROP_M = 0.5              # a drop this deep = a real flight of stairs -> 2 of 4 frames is enough
 DEEP_DROP_CONFIRM_FRAMES = 2
 HAZARD_HOLD_S = 2.5            # once "Stop. Steps" is said, keep it at least this long
+# Outdoors, broken footpath slabs gave a stream of false "Step ahead" warnings.
+# A step must be seen in this many of the last 4 frames, and be this high:
+STEP_CONFIRM_FRAMES = {"indoor": 1, "outdoor": 3}
+STEP_MIN_HEIGHT_M = {"indoor": 0.12, "outdoor": 0.15}
 STEP_MAX_HEIGHT_M = 0.35       # nearest thing ahead lower than this + full width = steps up
 # A detected object whose box is mostly flat floor (a shadow, a reflection,
 # a rug) is not a real obstacle -> ignored
@@ -205,7 +213,8 @@ FLAT_OBJECT_FLOOR_FRACTION = 0.75
 
 # Walking directions the planner considers (degrees, - = left, + = right).
 # A portrait phone camera only sees about +-19 deg, so we stay inside that.
-HEADINGS_DEG = [-18, -12, -6, 0, 6, 12, 18]
+HEADINGS_DEG = [-18, -12, -6, 0, 6, 12, 18]            # phone held upright: sees only about +-19 deg
+HEADINGS_DEG_LANDSCAPE = [-30, -20, -10, 0, 10, 20, 30]  # phone held sideways: sees about +-32 deg
 
 # Viewer colouring
 DEPTH_VIEW_MAX_M = 6.0
@@ -244,7 +253,7 @@ OPENCV_FRAME_MAX_SIDE = PHONE_FRAME_MAX_SIDE   # shrink WiFi-camera frames like 
 # ---------------------------------------------------------------------------
 ORS_KEY_FILE = ROOT_DIR / "ors_key.txt"     # your OpenRouteService key (never committed)
 PLACES_FILE = ROOT_DIR / "data" / "places.json"   # saved places ("Main gate", "Library"...)
-ORS_TIMEOUT_S = 10
+ORS_TIMEOUT_S = 6
 ORS_COUNTRY = "IN"            # search only inside India
 SEARCH_RADIUS_KM = 15         # search places within this distance of you (walking range + margin)
 ROUTE_SNAP_RADIUS_M = 350     # how far from a footpath your GPS point may be
@@ -253,3 +262,36 @@ GPS_MAX_ACCURACY_M = 40       # don't plan a route from a GPS fix worse than thi
 DIRECT_MAX_M = 300            # place closer than this AND the map route is a big detour ->
 DETOUR_FACTOR = 2.5           #   guide straight towards it (paths inside campuses/complexes are often not on the map)
 WALK_MAX_KM = 3.0             # search results farther than this are never auto-chosen
+
+# ---------------------------------------------------------------------------
+# Part 7 - Navigation, recorded paths, map search
+# ---------------------------------------------------------------------------
+OSM_SEARCH_RADIUS_M = 2500    # OpenStreetMap search (Overpass) looks this far around you
+OVERPASS_TIMEOUT_S = 8        # OpenStreetMap search gives up after this (then normal search is used)
+OSM_MIN_SCORE = 0.34          # how well the words must match a place name (0..1)
+PATHS_FILE = ROOT_DIR / "data" / "paths.json"   # recorded paths ("Record a path")
+PATH_MIN_STEP_M = 3           # keep a recorded GPS point every 3 m
+PATH_MIN_LENGTH_M = 15        # shorter recordings are rejected
+PATH_TURN_DEG = 35            # direction change that counts as a turn on a recorded path
+PATH_SIMPLIFY_M = 4           # ignore wiggles smaller than this (GPS wobble) when finding turns
+
+# Door detection ("Door ahead. Open the door to continue")
+DOOR_DETECTION = True         # set False to switch it off completely
+DOOR_MODEL = MODELS_DIR / "door.onnx"   # YOLO-World / YOLOE exported with the class "door"
+DOOR_CONF = 0.30              # minimum confidence for a door
+DOOR_EVERY_N_FRAMES = 3       # run the door model on every 3rd frame (saves time)
+DOOR_NEAR_M = 2.5             # only doors closer than this matter
+DOOR_MIN_HEIGHT = 0.45        # door box must fill this much of the picture height (it's close)
+DOOR_FROM_FRIDGE = True       # YOLO calls wooden doors 'refrigerator' - rename it when the door model sees a door there
+DOOR_THREADS = 2              # door model runs in the BACKGROUND with its own threads (no stutter)
+DOOR_REPEAT_S = 20            # don't repeat the door message for the same door within 20 s
+
+# Safety net from YOLO itself (Part 7 fix): people/vehicles in your path block it
+# even when the depth model misjudges them (it underestimates things very close
+# to the camera, especially outdoors). Typical real heights in metres, used to
+# estimate distance from how big the object looks.
+SIZE_HEIGHTS_M = {"person": 1.6, "car": 1.5, "bus": 3.0, "truck": 3.0, "motorcycle": 1.1,
+                  "bicycle": 1.0, "dog": 0.55, "cow": 1.4, "horse": 1.6}
+SIZE_WIDTHS_M = {"person": 0.5}
+CUT_BOTH_ENDS_M = 0.7        # box cut off at top AND bottom = right in front of you
+OBJECT_BLOCK_MARGIN_DEG = 6  # an object also blocks directions this close to its edges

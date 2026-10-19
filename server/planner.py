@@ -33,6 +33,7 @@ CLEAR, INFO, CAUTION, DANGER = 0, 1, 2, 3
 
 class Planner:
     def __init__(self):
+        self.mode = "indoor"
         self.reset()
 
     def reset(self):
@@ -43,19 +44,88 @@ class Planner:
         self.last_side_time = 0.0
         self.last_change = 0.0
         self.drop_history = []
+        self.step_history = []
+        self.door_seen = False
+        self.door_announced = False
+        self.last_door_time = -1e9
         self.last_drop_time = 0.0
         self.last_drop_m = None
 
     # ------------------------------------------------------------------
-    def update(self, geo, objects):
+    def update(self, geo, objects, doors=None):
         if geo is None:
             return None
-        g = self._decide(geo, objects)
+        geo = self._fuse_objects(geo, objects)
+        g = self._door_check(geo, doors) or self._decide(geo, objects)
         return self._stabilise(g)
+
+    @staticmethod
+    def _fuse_objects(geo, objects):
+        """People / vehicles / animals that YOLO sees block the directions they
+        cover, at their (closest) estimated distance - a safety net for when the
+        depth map misses or misjudges them."""
+        movers = [o for o in objects or [] if o.get("priority", 1) >= 3 and o.get("dist_eff") is not None
+                  and o.get("visible", True)]
+        if not movers:
+            return geo
+        geo = dict(geo)
+        heads = [dict(h) for h in geo["headings"]]
+        m = config.OBJECT_BLOCK_MARGIN_DEG
+        nearest_mid = None
+        for o in movers:
+            d = o["dist_eff"]
+            for h in heads:
+                if o["angle_l"] - m <= h["deg"] <= o["angle_r"] + m:
+                    h["clear_m"] = round(min(h["clear_m"], d), 2)
+                    h["narrow_m"] = round(min(h.get("narrow_m", d), d), 2)
+            if o["angle_l"] - m <= 0 <= o["angle_r"] + m and (nearest_mid is None or d < nearest_mid[0]):
+                nearest_mid = (d, o)
+        geo["headings"] = heads
+        if nearest_mid is not None:
+            d, o = nearest_mid
+            if geo.get("path_nearest_m") is None or d < geo["path_nearest_m"]:
+                bx = o["box"]
+                geo["path_nearest_m"] = d
+                geo["path_nearest_xy"] = [round((bx[0] + bx[2]) / 2, 3), round((bx[1] + bx[3]) / 2, 3)]
+        return geo
+
+    def _door_check(self, geo, doors):
+        """'Door ahead. Open the door to continue' - ONCE per door, and only when
+        the thing blocking your path really is a closed door right in front of you."""
+        if not doors:
+            self.door_seen = False
+            return None
+        ahead = {h["deg"]: h["clear_m"] for h in geo["headings"]}.get(0, config.OBSTACLE_RANGE_M)
+        xy = geo.get("path_nearest_xy")
+        in_path = None
+        for d in doors:
+            x1, y1, x2, y2 = d["box"]
+            centred = x1 < 0.62 and x2 > 0.38                     # covers the middle of the view
+            close = (y2 - y1) >= config.DOOR_MIN_HEIGHT
+            blocking = xy is not None and x1 - 0.05 <= xy[0] <= x2 + 0.05 and y1 - 0.05 <= xy[1] <= y2 + 0.05
+            if centred and close and blocking and ahead < config.DOOR_NEAR_M:
+                in_path = d
+                break
+        if in_path is None:
+            self.door_seen = False
+            return None
+        now = time.time()
+        if not self.door_seen:                               # a new door episode starts
+            self.door_seen = True
+            self.door_announced = now - self.last_door_time > config.DOOR_REPEAT_S
+            if self.door_announced:
+                self.last_door_time = now
+        if not self.door_announced:
+            return None                                      # door said very recently: normal guidance
+        # keep the door instruction in force while it is in front of you, but say it only once
+        g = self._g("door", "Door ahead. Open the door to continue", CAUTION, ahead)
+        g["no_repeat"] = True
+        return g
 
     # ------------------------------------------------------------------
     def _decide(self, geo, objects):
         heads = geo["headings"]
+        max_deg = max(abs(h["deg"]) for h in heads)
         by_deg = {h["deg"]: h["clear_m"] for h in heads}
         ahead = by_deg.get(0, config.OBSTACLE_RANGE_M)
         name = self._name_ahead(geo, objects)
@@ -80,6 +150,9 @@ class Planner:
         #     can't reliably tell a step UP from the edge of steps DOWN, so the
         #     wording is neutral - the safe action (stop, check) is the same.
         step = geo.get("step_up_m")
+        self.step_history = (self.step_history + [step is not None])[-4:]
+        if sum(self.step_history) < config.STEP_CONFIRM_FRAMES.get(self.mode, 1):
+            step = None                                   # not seen steadily enough yet
         if step is not None and step < config.STEER_DISTANCE_M and not name:   # named thing = not a step
             if step < config.STOP_DISTANCE_M:
                 return self._g("stop_step_up", "Stop. Step in front of you", DANGER, step)
@@ -113,7 +186,7 @@ class Planner:
         if ahead < config.STOP_DISTANCE_M:
             if best is None and remembered:
                 return self._g(f"stop_turn_{remembered}", f"Stop. {what}. Turn {remembered}", DANGER, ahead,
-                               heading=-config.HEADINGS_DEG[-1] if remembered == "left" else config.HEADINGS_DEG[-1])
+                               heading=-max_deg if remembered == "left" else max_deg)
             if best is None:
                 return self._g("stop", f"Stop. {what}. Path blocked", DANGER, ahead)
             side = "left" if best["deg"] < 0 else "right"

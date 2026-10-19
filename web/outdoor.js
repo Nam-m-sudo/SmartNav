@@ -24,6 +24,13 @@ window.outdoor = outdoor;
 
 const $o = (id) => document.getElementById(id);
 
+/** Speak an outdoor message AND show it on screen (errors must be visible even if the sound is off). */
+function tell(text, urgency = 1) {
+  speaker.say(text, urgency);
+  const el = $o("outStatus");
+  if (el) { el.textContent = text; el.hidden = false; }
+}
+
 // ---------------------------------------------------------------------------
 // Indoor / Outdoor tabs
 // ---------------------------------------------------------------------------
@@ -48,11 +55,11 @@ async function setMode(mode, { announce = true } = {}) {
     if (announce) {
       let t = "Outdoor mode. Tap Where to, and say your destination.";
       if (!outdoor.status.has_key) t = "Outdoor mode. The route key is missing on the laptop.";
-      speaker.say(t, 1);
+      tell(t, 1);
     }
   } else {
     stopGps();
-    if (announce) speaker.say("Indoor mode", 1);
+    if (announce) tell("Indoor mode", 1);
   }
 }
 
@@ -83,7 +90,7 @@ function startGps() {
       const msg = err.code === 1 ? "permission denied - allow Location for this site"
         : err.code === 3 ? "no fix yet (go outside)" : "error";
       $o("gpsText").textContent = "GPS: " + msg;
-      if (err.code === 1) speaker.say("Location permission is off. Allow location for this site.", 2);
+      if (err.code === 1) tell("Location permission is off. Allow location for this site.", 2);
     },
     { enableHighAccuracy: true, maximumAge: 2000, timeout: 20000 });
 }
@@ -190,9 +197,10 @@ async function askByVoice(prompt) {
   setGuidanceText(prompt);
   try {
     const text = await listenOnce();
+    speaker.resetAudio();              // iPhone: speech goes quiet after the microphone was used
     return text;
   } catch (e) {
-    speaker.say("Voice search doesn't work in this browser. Please type the place.", 2);
+    tell("Voice search doesn't work in this browser. Please type the place.", 2);
     $o("destInput").focus();
     return null;
   } finally {
@@ -207,7 +215,7 @@ function setGuidanceText(t) {
 
 $o("whereBtn").addEventListener("click", async () => {
   const text = await askByVoice("Say where you want to go…");
-  if (!text) { speaker.say("I didn't hear a place. Tap Where to and try again.", 2); return; }
+  if (!text) { tell("I didn't hear a place. Tap Where to and try again.", 2); return; }
   $o("destInput").value = text;
   findAndRoute(text);
 });
@@ -229,7 +237,7 @@ const sayDist = (m) => (m >= 1000 ? (Math.round(m / 100) / 10) + " kilometres"
   : (m >= 30 ? Math.round(m / 10) * 10 : Math.round(m)) + " metres");
 
 async function findAndRoute(text) {
-  speaker.say("Searching for " + text, 1);
+  tell("Searching for " + text, 1);
   const pos = await waitForFix(4000);
   const q = new URLSearchParams({ q: text });
   if (pos) { q.set("lat", pos.lat); q.set("lon", pos.lon); }
@@ -237,24 +245,24 @@ async function findAndRoute(text) {
   try {
     data = await (await fetch("/api/find?" + q, { cache: "no-store" })).json();
   } catch (e) {
-    speaker.say("Laptop not reachable", 3);
+    tell("Laptop not reachable", 3);
     return;
   }
-  if (!data.ok) { speaker.say(data.error || "Search failed", 2); showResults([]); return; }
+  if (!data.ok) { tell(data.error || "Search failed", 2); showResults([]); return; }
   showResults(data.results);
   if (!data.results.length) {
-    speaker.say(`I couldn't find ${data.query}. Try another name, or save the place first.`, 2);
+    tell(`I couldn't find ${data.query}. Try another name, or save the place first.`, 2);
     return;
   }
   const best = data.results[0];
   if (best.source !== "saved" && best.distance_m !== undefined && best.distance_m > outdoor.status.walk_max_m) {
     // e.g. "Global Mall" not on the map, but a PVR 9 km away is - never walk someone there by accident
-    speaker.say(`The nearest match is ${best.label.split(",")[0]}, ${sayDist(best.distance_m)} away. ` +
+    tell(`The nearest match is ${best.label.split(",")[0]}, ${sayDist(best.distance_m)} away. ` +
       "That is too far to walk. Try another name, or save the place when you are there.", 2);
     return;
   }
   const where = best.distance_m !== undefined ? `, ${sayDist(best.distance_m)} away` : "";
-  speaker.say(`Found ${best.source === "saved" ? "saved place " : ""}${best.label}${where}. Getting the route.`, 2);
+  tell(`Found ${best.source === "saved" ? "saved place " : ""}${best.label}${where}. Getting the route.`, 2);
   planRoute(best);
 }
 
@@ -264,33 +272,46 @@ function showResults(list) {
   for (const r of list.slice(0, 5)) {
     const b = document.createElement("button");
     b.className = "result" + (r.source === "saved" ? " saved" : "");
-    b.innerHTML = `<span>${r.source === "saved" ? "⭐ " : ""}${escapeHtml(r.label)}</span>` +
+    b.innerHTML = `<span>${r.source === "saved" ? (r.path ? "🛤️ " : "⭐ ") : ""}${escapeHtml(r.label)}</span>` +
       (r.distance_m !== undefined ? `<span class="dist">${fmtDist(r.distance_m)}</span>` : "");
-    b.addEventListener("click", () => { speaker.unlock(); speaker.say("Route to " + r.name, 1); planRoute(r); });
+    b.addEventListener("click", () => { speaker.unlock(); tell("Route to " + r.name, 1); planRoute(r); });
     box.appendChild(b);
   }
 }
 
 const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
-async function planRoute(dest) {
+async function planRoute(dest, { reroute = false } = {}) {
+  outdoor.dest = dest;                     // remembered for re-routing (Part 7)
   const pos = await waitForFix(8000);
-  if (!pos) { speaker.say("No GPS position yet. Go to an open area and try again.", 3); return; }
-  if (pos.acc > 100) { speaker.say(`GPS is too weak, plus or minus ${Math.round(pos.acc)} metres. Move to an open area.`, 3); return; }
-  if (pos.acc > outdoor.status.gps_max_accuracy_m) speaker.say("GPS is weak, the route may be a little off.", 1);
-  let data;
-  try {
-    const resp = await fetch("/api/route", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ from: { lat: pos.lat, lon: pos.lon },
-                             to: { lat: dest.lat, lon: dest.lon, name: dest.name || dest.label } }) });
-    data = await resp.json();
-  } catch (e) {
-    speaker.say("Laptop not reachable", 3);
+  if (!pos) { tell("No GPS position yet. Go to an open area and try again.", 3); return; }
+  if (pos.acc > 100) { tell(`GPS is too weak, plus or minus ${Math.round(pos.acc)} metres. Move to an open area.`, 3); return; }
+  if (pos.acc > outdoor.status.gps_max_accuracy_m) tell("GPS is weak, the route may be a little off.", 1);
+  const st = document.getElementById("outStatus");
+  if (st && !reroute) { st.textContent = "Finding the route…"; st.hidden = false; }
+  const body = JSON.stringify({ from: { lat: pos.lat, lon: pos.lon },
+                                to: { lat: dest.lat, lon: dest.lon, name: dest.name || dest.label,
+                                      path: dest.path || null } });
+  let data = null;
+  for (let attempt = 0; attempt < 2 && !data; attempt++) {     // a weak mobile signal can drop one request
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 35000);
+      const resp = await fetch("/api/route", { method: "POST", headers: { "Content-Type": "application/json" },
+                                              body, signal: ctrl.signal });
+      clearTimeout(timer);
+      data = await resp.json();
+    } catch (e) {
+      if (attempt === 0) await new Promise((r) => setTimeout(r, 1500));
+    }
+  }
+  if (!data) {
+    tell("Could not reach the laptop for the route. Check the phone's internet and try again.", 3);
     return;
   }
-  if (!data.ok) { speaker.say(data.error || "Could not get a route", 2); return; }
+  if (!data.ok) { tell(data.error || "Could not get a route", 2); return; }
   setRoute(data.route);
-  speaker.say(data.route.summary, 2);
+  tell((reroute ? "New route. " : "") + data.route.summary, 2);
 }
 
 function setRoute(route) {
@@ -303,7 +324,9 @@ function setRoute(route) {
     return;
   }
   $o("routeText").textContent = `→ ${route.to.name} · ${fmtDist(route.distance_m)}` +
-    (route.direct ? " · straight (no mapped path)" : ` · ${Math.max(1, Math.round(route.duration_s / 60))} min`);
+    (route.direct ? " · straight (no mapped path)"
+      : route.recorded ? " · recorded path"
+      : ` · ${Math.max(1, Math.round(route.duration_s / 60))} min`);
   const ol = $o("stepsList");
   ol.innerHTML = "";
   for (const s of route.steps) {
@@ -320,7 +343,7 @@ $o("clearRouteBtn").addEventListener("click", async () => {
   try { await fetch("/api/route", { method: "DELETE" }); } catch (e) { /* */ }
   setRoute(null);
   showResults([]);
-  speaker.say("Route cleared", 1);
+  tell("Route cleared", 1);
 });
 
 // ---------------------------------------------------------------------------
@@ -339,16 +362,16 @@ async function refreshPlaces() {
     row.className = "result-row";
     const b = document.createElement("button");
     b.className = "result saved";
-    b.innerHTML = `<span>⭐ ${escapeHtml(p.name)}</span>` +
+    b.innerHTML = `<span>${p.path ? "🛤️" : "⭐"} ${escapeHtml(p.name)}</span>` +
       (p.distance_m !== undefined ? `<span class="dist">${fmtDist(p.distance_m)}</span>` : "");
-    b.addEventListener("click", () => { speaker.unlock(); speaker.say("Route to " + p.name, 1); planRoute(p); });
+    b.addEventListener("click", () => { speaker.unlock(); tell("Route to " + p.name, 1); planRoute(p); });
     const del = document.createElement("button");
     del.className = "del-btn";
     del.textContent = "✕";
     del.setAttribute("aria-label", "Delete " + p.name);
     del.addEventListener("click", async () => {
-      if (!confirm(`Delete saved place "${p.name}"?`)) return;
-      await fetch("/api/places/" + encodeURIComponent(p.name), { method: "DELETE" });
+      if (!confirm(`Delete saved place "${p.name}"${p.path ? " and its recorded path" : ""}?`)) return;
+      await fetch((p.path ? "/api/paths/" : "/api/places/") + encodeURIComponent(p.path || p.name), { method: "DELETE" });
       refreshPlaces();
     });
     row.append(b, del);
@@ -361,16 +384,16 @@ $o("savePlaceBtn").addEventListener("click", async () => {
   let name = $o("destInput").value.trim();
   if (!name) {
     name = await askByVoice("Say a name for this place…");
-    if (!name) { speaker.say("No name heard. Type a name in the box, then tap Save this place.", 2); return; }
+    if (!name) { tell("No name heard. Type a name in the box, then tap Save this place.", 2); return; }
   }
   const pos = await waitForFix(8000);
-  if (!pos) { speaker.say("No GPS position yet. Go to an open area and try again.", 3); return; }
-  if (pos.acc > 50) speaker.say(`GPS is weak, plus or minus ${Math.round(pos.acc)} metres. Saving anyway.`, 1);
+  if (!pos) { tell("No GPS position yet. Go to an open area and try again.", 3); return; }
+  if (pos.acc > 50) tell(`GPS is weak, plus or minus ${Math.round(pos.acc)} metres. Saving anyway.`, 1);
   const resp = await fetch("/api/places", { method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ name, lat: pos.lat, lon: pos.lon, accuracy: pos.acc }) });
   const data = await resp.json();
-  if (!data.ok) { speaker.say(data.error || "Could not save", 2); return; }
-  speaker.say("Saved " + data.name, 1);
+  if (!data.ok) { tell(data.error || "Could not save", 2); return; }
+  tell("Saved " + data.name, 1);
   $o("destInput").value = "";
   $o("placesPanel").open = true;
   refreshPlaces();
