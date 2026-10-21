@@ -101,12 +101,46 @@ setInterval(() => {
 }, 1000);
 
 // ---------------------------------------------------------------------------
-// Record a path
+// Record a path (Part 8 step 2: start + end names, GPS quality meter)
+//
+//   tap Record   -> "Where are you now?"  (start name, e.g. "Tower 4 entrance")
+//   walk         -> GPS points are kept every 2 m; fuzzy ones (worse than
+//                   path_max_acc_m) are skipped; the GPS quality is shown live
+//                   and "GPS weak here" is spoken if it stays bad
+//   tap Stop     -> "Where are you now?"  (end name, e.g. "Main gate")
+//   saved        -> BOTH names become places. Say either one in "Where to"
+//                   and you are guided along the path in that direction.
 // ---------------------------------------------------------------------------
-const recording = { on: false, points: [], skipped: 0 };
+const recording = { on: false, points: [], skipped: 0, accs: [], start: "", weakRun: 0,
+                    lastWeakSaid: -1e9, lastAcc: null, t0: 0 };
+
+const recCfg = () => ({
+  max: (outdoor.status && outdoor.status.path_max_acc_m) || 25,
+  good: (outdoor.status && outdoor.status.path_good_acc_m) || 10,
+  ok: (outdoor.status && outdoor.status.path_ok_acc_m) || 20,
+});
+
+function gpsGrade(acc) {
+  const c = recCfg();
+  return acc <= c.good ? "good" : acc <= c.ok ? "ok" : acc <= c.max ? "weak" : "too weak";
+}
 
 function recordPoint(pos) {
-  if (pos.acc > 25) { recording.skipped++; showRecordInfo(); return; }        // too fuzzy to keep
+  const c = recCfg();
+  recording.lastAcc = pos.acc;
+  if (pos.acc > c.max) {                                     // too fuzzy to keep
+    recording.skipped++;
+    recording.weakRun++;
+    // say it if the GPS stays bad for ~3 fixes (not for one bad reading), max every 20 s
+    if (recording.weakRun >= 3 && nowS() - recording.lastWeakSaid > 20) {
+      recording.lastWeakSaid = nowS();
+      tell("GPS weak here. Keep walking slowly, or move away from tall walls.", 2);
+    }
+    showRecordInfo();
+    return;
+  }
+  recording.weakRun = 0;
+  recording.accs.push(pos.acc);
   const pts = recording.points, p = [pos.lat, pos.lon];
   if (!pts.length || distM(pts[pts.length - 1], p) >= 2) pts.push(p);
   showRecordInfo();
@@ -118,45 +152,92 @@ function recordedLength() {
   return m;
 }
 
+function median(a) {
+  if (!a.length) return null;
+  const s = [...a].sort((x, y) => x - y), k = Math.floor(s.length / 2);
+  return s.length % 2 ? s[k] : (s[k - 1] + s[k]) / 2;
+}
+
 function showRecordInfo() {
   const el = document.getElementById("recordInfo");
   el.hidden = !recording.on;
-  el.textContent = `Recording: ${recording.points.length} points, about ${Math.round(recordedLength())} m` +
-    (recording.skipped ? ` (${recording.skipped} weak-GPS points skipped)` : "");
+  if (!recording.on) return;
+  const acc = recording.lastAcc, grade = acc === null ? "searching" : gpsGrade(acc);
+  el.className = "hint record-info gps-" + grade.replace(" ", "-");
+  el.innerHTML =
+    `<b>Recording${recording.start ? " from " + escapeHtml(recording.start) : ""}</b><br>` +
+    `${recording.points.length} points · about ${Math.round(recordedLength())} m<br>` +
+    `GPS now: ${acc === null ? "searching…" : "±" + Math.round(acc) + " m (" + grade + ")"}` +
+    (recording.skipped ? ` · ${recording.skipped} fuzzy point${recording.skipped > 1 ? "s" : ""} skipped` : "");
+}
+
+/** Ask for a place name: typed text first, else voice, else a typing box. */
+async function askPlaceName(question) {
+  const typed = document.getElementById("destInput").value.trim();
+  if (typed) { document.getElementById("destInput").value = ""; return typed; }
+  tell(question, 1);
+  await new Promise((r) => setTimeout(r, 1800));             // let the question finish before the mic opens
+  let name = await askByVoice(question);
+  if (!name) name = prompt(question) || "";
+  return name.trim();
+}
+
+function setRecordButton(on) {
+  const btn = document.getElementById("recordBtn");
+  btn.textContent = on ? "■ Stop and save path" : "⏺ Record a path";
+  btn.classList.toggle("recording", on);
 }
 
 document.getElementById("recordBtn").addEventListener("click", async () => {
   speaker.unlock();
-  const btn = document.getElementById("recordBtn");
   if (!recording.on) {
     const pos = await waitForFix(6000);
     if (!pos) { tell("No GPS position yet. Go to an open area first.", 2); return; }
-    recording.on = true;
-    recording.points = [];
-    recording.skipped = 0;
+    const start = await askPlaceName("Where are you now? Say the name of this place.");
+    // a start name is optional - without it the path only works towards its end
+    Object.assign(recording, { on: true, points: [], skipped: 0, accs: [], start, weakRun: 0,
+                               lastAcc: null, t0: nowS() });
     recordPoint(pos);
-    btn.textContent = "■ Stop and save path";
-    btn.classList.add("recording");
-    tell("Recording the path. Walk to the destination, then tap Stop and save.", 1);
+    setRecordButton(true);
+    const g = gpsGrade(pos.acc);
+    tell((start ? `Recording from ${start}. ` : "Recording. ") +
+         (g === "good" || g === "ok" ? "GPS is good. " : `GPS is ${g} here, plus or minus ${Math.round(pos.acc)} metres. `) +
+         "Walk to the destination, then tap Stop and save.", 1);
     showRecordInfo();
     return;
   }
   // stop
-  recording.on = false;
-  btn.textContent = "⏺ Record a path";
-  btn.classList.remove("recording");
-  showRecordInfo();
   if (outdoor.pos) recordPoint(outdoor.pos);
-  let name = document.getElementById("destInput").value.trim();
-  if (!name) name = await askByVoice("Say a name for this path…");
-  if (!name) name = prompt("Name for this path (e.g. Library):") || "";
-  if (!name) { tell("Path not saved, no name given.", 2); return; }
-  const resp = await fetch("/api/paths", { method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name, points: recording.points }) });
-  const data = await resp.json();
+  recording.on = false;
+  setRecordButton(false);
+  showRecordInfo();
+  const end = await askPlaceName("Where are you now? Say the name of this place.");
+  if (!end) { tell("Path not saved, no name given.", 2); return; }
+  const quality = { median_acc_m: median(recording.accs) !== null ? Math.round(median(recording.accs)) : null,
+                    max_acc_m: recording.accs.length ? Math.round(Math.max(...recording.accs)) : null,
+                    kept: recording.accs.length, skipped: recording.skipped,
+                    duration_s: Math.round(nowS() - recording.t0) };
+  let data;
+  try {
+    const resp = await fetch("/api/paths", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: end, start: recording.start, points: recording.points, quality }) });
+    data = await resp.json();
+  } catch (e) {
+    tell("Could not reach the laptop. The path was not saved.", 2);
+    return;
+  }
   if (!data.ok) { tell(data.error || "Could not save the path", 2); return; }
-  tell(`Saved the path to ${data.name}, ${sayDist(data.length_m)}. Say its name in Where to, to be guided along it.`, 1);
-  document.getElementById("destInput").value = "";
+  let msg = data.start
+    ? `Saved the path from ${data.start} to ${data.end}, ${sayDist(data.length_m)}. Say either name in Where to.`
+    : `Saved the path to ${data.end}, ${sayDist(data.length_m)}. Say its name in Where to.`;
+  if (data.quality === "weak") {
+    msg += " Warning: the GPS was weak on this path. Record it again in daylight or a more open area if you can.";
+  } else if (data.quality === "ok") {
+    msg += " GPS was okay.";
+  } else if (data.quality === "good") {
+    msg += " GPS was good.";
+  }
+  tell(msg, data.quality === "weak" ? 2 : 1);
   document.getElementById("placesPanel").open = true;
   refreshPlaces();
 });

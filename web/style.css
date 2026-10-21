@@ -153,3 +153,9 @@ main { flex: 1; display: flex; flex-direction: column; gap: 14px; padding: 14px 
 body.outdoor-mode .preview { height: 26vh; min-height: 170px; }
 
 [hidden] { display: none !important; }
+
+/* Part 8 step 2: GPS quality while recording a path */
+.record-info { border-left: 4px solid #8a7560; padding: 6px 10px; border-radius: 6px; background: rgba(255,255,255,0.04); line-height: 1.45; }
+.record-info.gps-good { border-left-color: var(--ok); }
+.record-info.gps-ok { border-left-color: #c9922e; }
+.record-info.gps-weak, .record-info.gps-too-weak { border-left-color: var(--bad); }

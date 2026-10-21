@@ -291,7 +291,7 @@ async function planRoute(dest, { reroute = false } = {}) {
   if (st && !reroute) { st.textContent = "Finding the route…"; st.hidden = false; }
   const body = JSON.stringify({ from: { lat: pos.lat, lon: pos.lon },
                                 to: { lat: dest.lat, lon: dest.lon, name: dest.name || dest.label,
-                                      path: dest.path || null } });
+                                      path: dest.path || null, paths: dest.paths || null } });
   let data = null;
   for (let attempt = 0; attempt < 2 && !data; attempt++) {     // a weak mobile signal can drop one request
     try {
@@ -370,8 +370,14 @@ async function refreshPlaces() {
     del.textContent = "✕";
     del.setAttribute("aria-label", "Delete " + p.name);
     del.addEventListener("click", async () => {
-      if (!confirm(`Delete saved place "${p.name}"${p.path ? " and its recorded path" : ""}?`)) return;
-      await fetch((p.path ? "/api/paths/" : "/api/places/") + encodeURIComponent(p.path || p.name), { method: "DELETE" });
+      const keys = p.paths ? p.paths.map((l) => l[0]) : (p.path ? [p.path] : []);
+      if (!confirm(`Delete saved place "${p.name}"` +
+                   (keys.length ? ` and its recorded path${keys.length > 1 ? "s" : ""} (${keys.join(", ")})?` : "?"))) return;
+      if (keys.length) {
+        for (const k of keys) await fetch("/api/paths/" + encodeURIComponent(k), { method: "DELETE" });
+      } else {
+        await fetch("/api/places/" + encodeURIComponent(p.name), { method: "DELETE" });
+      }
       refreshPlaces();
     });
     row.append(b, del);

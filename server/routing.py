@@ -388,32 +388,80 @@ def _load_paths():
         return {}
 
 
-def save_path(name, points):
-    """points = [[lat, lon], ...] in walking order. Also saves the END as a place,
-    so saying its name later finds it like any other saved place."""
-    name = clean_name(name)
-    if not name:
+def path_quality(q):
+    """Recording quality from the phone's GPS numbers -> 'good' / 'ok' / 'weak'."""
+    q = q or {}
+    med = q.get("median_acc_m")
+    kept, skipped = q.get("kept") or 0, q.get("skipped") or 0
+    frac = skipped / max(1, kept + skipped)
+    if med is None:
+        return "unknown", frac
+    if med <= config.PATH_GOOD_ACC_M and frac < 0.2:
+        return "good", frac
+    if med <= config.PATH_OK_ACC_M and frac < 0.4:
+        return "ok", frac
+    return "weak", frac
+
+
+def _add_endpoint(places, name, lat, lon, key, end):
+    """A path end becomes a saved place. One place can be the end of SEVERAL
+    paths (e.g. 'Main gate' -> library, 'Main gate' -> canteen): it keeps a
+    list of (path, which end) and the route picks the right path later."""
+    for p in places:
+        if p["name"].lower() == name.lower():
+            links = [l for l in p.get("paths") or ([[p["path"], "end"]] if p.get("path") else [])
+                     if l[0] != key]
+            if not links:                      # was a plain place (or only this path) -> becomes the path end
+                p.update(lat=round(lat, 7), lon=round(lon, 7))
+            p["paths"] = links + [[key, end]]
+            p["path"] = p["paths"][0][0]
+            p["saved"] = time.strftime("%Y-%m-%d %H:%M")
+            return
+    places.append({"name": name, "lat": round(lat, 7), "lon": round(lon, 7), "path": key,
+                   "paths": [[key, end]], "saved": time.strftime("%Y-%m-%d %H:%M")})
+
+
+def save_path(name, points, start_name=None, quality=None):
+    """points = [[lat, lon], ...] in walking order.
+    name       = the DESTINATION (where you stopped recording)
+    start_name = where you started (optional)
+    Both ends are saved as places, so you can later say either name and be
+    guided along the path in that direction."""
+    end_name = clean_name(name)
+    start_name = clean_name(start_name or "")
+    if not end_name:
         raise RoutingError("Please give the path a name")
+    if start_name and start_name.lower() == end_name.lower():
+        raise RoutingError("The start and the end have the same name. Please use two different names")
     pts = _thin([[float(a), float(b)] for a, b in points], config.PATH_MIN_STEP_M)
     if len(pts) < 2 or path_length(pts) < config.PATH_MIN_LENGTH_M:
         raise RoutingError("The recorded path is too short. Walk a bit further while recording")
+    key = f"{start_name} to {end_name}" if start_name else end_name
+    grade, frac = path_quality(quality)
     with _lock:
         paths = _load_paths()
-        paths[name] = {"points": pts, "length_m": round(path_length(pts)),
-                       "saved": time.strftime("%Y-%m-%d %H:%M")}
+        paths[key] = {"points": pts, "length_m": round(path_length(pts)),
+                      "start": start_name or None, "end": end_name,
+                      "quality": grade, "gps": quality or {},
+                      "saved": time.strftime("%Y-%m-%d %H:%M")}
         config.PATHS_FILE.parent.mkdir(parents=True, exist_ok=True)
         tmp = config.PATHS_FILE.with_suffix(".tmp")
         tmp.write_text(json.dumps(paths, indent=1), encoding="utf-8")
         tmp.replace(config.PATHS_FILE)
-        places = [p for p in _load_places() if p["name"].lower() != name.lower()]
-        places.append({"name": name, "lat": pts[-1][0], "lon": pts[-1][1], "path": name,
-                       "saved": time.strftime("%Y-%m-%d %H:%M")})
+        places = _load_places()
+        _add_endpoint(places, end_name, pts[-1][0], pts[-1][1], key, "end")
+        if start_name:
+            _add_endpoint(places, start_name, pts[0][0], pts[0][1], key, "start")
         _save_places(places)
-    return name, round(path_length(pts))
+    return {"name": key, "start": start_name or None, "end": end_name,
+            "length_m": round(path_length(pts)), "quality": grade, "skipped_frac": round(frac, 2),
+            "median_acc_m": (quality or {}).get("median_acc_m")}
 
 
 def list_paths():
-    return [{"name": k, "length_m": v["length_m"], "saved": v.get("saved")} for k, v in _load_paths().items()]
+    return [{"name": k, "start": v.get("start"), "end": v.get("end", k), "length_m": v["length_m"],
+             "quality": v.get("quality", "unknown"), "saved": v.get("saved")}
+            for k, v in _load_paths().items()]
 
 
 def delete_path(name):
@@ -423,8 +471,36 @@ def delete_path(name):
             return False
         del paths[name]
         config.PATHS_FILE.write_text(json.dumps(paths, indent=1), encoding="utf-8")
-        _save_places([p for p in _load_places() if p.get("path") != name])
+        kept = []
+        for p in _load_places():
+            links = p.get("paths") or ([[p["path"], "end"]] if p.get("path") else None)
+            if links is None:
+                kept.append(p)                        # an ordinary saved place
+                continue
+            links = [l for l in links if l[0] != name]
+            if links:                                 # still the end of another path
+                p["paths"], p["path"] = links, links[0][0]
+                kept.append(p)
+        _save_places(kept)
     return True
+
+
+def route_to_place(from_lat, from_lon, to):
+    """Destination is a recorded-path end: choose WHICH path and WHICH direction.
+    to = {"name", "path", "paths": [[path, "start"|"end"], ...]}"""
+    links = to.get("paths") or [[to["path"], None]]
+    paths = _load_paths()
+    best = None
+    for key, end in links:
+        if key not in paths:
+            continue
+        pts = paths[key]["points"]
+        near = min(distance_m(from_lat, from_lon, *p) for p in pts)     # how far you are from this path
+        if best is None or near < best[0]:
+            best = (near, key, end)
+    if best is None:
+        raise RoutingError("That recorded path was not found")
+    return path_route(from_lat, from_lon, best[1], toward=best[2])
 
 
 def path_length(pts):
@@ -475,20 +551,26 @@ def _turn_word(delta):
     return side, (1 if delta > 0 else 0)
 
 
-def path_route(from_lat, from_lon, path_name):
-    """Route that follows a recorded path from where you are now. Walks it
-    backwards if you are nearer its end. Turns are found where the path
-    changes direction by more than PATH_TURN_DEG."""
+def path_route(from_lat, from_lon, path_name, toward=None):
+    """Route that follows a recorded path from where you are now.
+    toward = "end"   -> walk it the way it was recorded (to its end name)
+             "start" -> walk it backwards (to its start name)
+             None    -> old paths: whichever end you are further from
+    Turns are found where the path changes direction by more than PATH_TURN_DEG."""
     paths = _load_paths()
     if path_name not in paths:
         raise RoutingError("That recorded path was not found")
-    pts = paths[path_name]["points"]
-    # which end are we nearer? (lets one recording work in both directions)
-    if distance_m(from_lat, from_lon, *pts[-1]) < distance_m(from_lat, from_lon, *pts[0]):
+    info = paths[path_name]
+    pts = info["points"]
+    end_name = info.get("end") or path_name
+    start_name = info.get("start") or ("the start of " + end_name)
+    if toward is None:      # (lets one old recording work in both directions)
+        toward = "start" if distance_m(from_lat, from_lon, *pts[-1]) < distance_m(from_lat, from_lon, *pts[0]) else "end"
+    if toward == "start":
         pts = pts[::-1]
-        to_name = "the start of " + path_name
+        to_name = start_name
     else:
-        to_name = path_name
+        to_name = end_name
     i0 = min(range(len(pts)), key=lambda i: distance_m(from_lat, from_lon, *pts[i]))
     if i0 == len(pts) - 1:
         raise RoutingError(f"You are already at {to_name}")
@@ -547,6 +629,8 @@ def path_route(from_lat, from_lon, path_name):
                         f"{len(turns)} turn{'s' if len(turns) != 1 else ''}. " + spoken_step(steps[0]))
     if off > 25:
         route["summary"] += f" The path starts {say_distance(off)} from you."
+    if info.get("quality") == "weak":
+        route["summary"] += " This path was recorded with weak GPS, so turns may come a little early or late."
     return route
 
 

@@ -164,6 +164,8 @@ def outdoor_status():
     return jsonify({"ok": True, "has_key": routing.has_key(),
                     "outdoor_depth": config.DEPTH_MODELS["outdoor"].exists(),
                     "gps_max_accuracy_m": config.GPS_MAX_ACCURACY_M,
+                    "path_max_acc_m": config.PATH_MAX_ACC_M, "path_good_acc_m": config.PATH_GOOD_ACC_M,
+                    "path_ok_acc_m": config.PATH_OK_ACC_M,
                     "walk_max_m": config.WALK_MAX_KM * 1000,
                     "route": current_route["route"]})
 
@@ -212,8 +214,8 @@ def route():
     b = request.get_json(silent=True) or {}
     try:
         fr, to = b["from"], b["to"]
-        if to.get("path"):                       # a recorded path -> follow it exactly
-            r = routing.path_route(float(fr["lat"]), float(fr["lon"]), to["path"])
+        if to.get("path") or to.get("paths"):    # a recorded path -> follow it exactly (right path, right direction)
+            r = routing.route_to_place(float(fr["lat"]), float(fr["lon"]), to)
         else:
             r = routing.walking_route(float(fr["lat"]), float(fr["lon"]), float(to["lat"]), float(to["lon"]),
                                       to.get("name") or "your destination")
@@ -240,16 +242,19 @@ def route():
 
 @app.route("/api/paths", methods=["GET", "POST"])
 def paths():
-    """POST {name, points:[[lat,lon],...]} saves a recorded path; GET lists them."""
+    """POST {name (= end), start, points:[[lat,lon],...], quality:{...}} saves a
+    recorded path; GET lists them."""
     if request.method == "POST":
         b = request.get_json(silent=True) or {}
         try:
-            name, length = routing.save_path(b.get("name", ""), b.get("points") or [])
+            info = routing.save_path(b.get("name", ""), b.get("points") or [], b.get("start"), b.get("quality"))
         except (TypeError, ValueError):
             return _err("points missing")
         except routing.RoutingError as e:
             return _err(e)
-        return jsonify({"ok": True, "name": name, "length_m": length})
+        print(f"[path] saved '{info['name']}': {info['length_m']} m, GPS {info['quality']}"
+              f" (median ±{info['median_acc_m']} m, {round(info['skipped_frac'] * 100)}% points skipped)")
+        return jsonify(dict(info, ok=True))
     return jsonify({"ok": True, "paths": routing.list_paths()})
 
 

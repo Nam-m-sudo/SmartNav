@@ -289,6 +289,9 @@ PATHS_FILE = ROOT_DIR / "data" / "paths.json"   # recorded paths ("Record a path
 PATH_MIN_STEP_M = 3           # keep a recorded GPS point every 3 m
 PATH_MIN_LENGTH_M = 15        # shorter recordings are rejected
 PATH_TURN_DEG = 35            # direction change that counts as a turn on a recorded path
+PATH_MAX_ACC_M = 25           # GPS points worse than +-25 m are not recorded (too fuzzy)
+PATH_GOOD_ACC_M = 10          # recording quality: median GPS accuracy <= 10 m = good
+PATH_OK_ACC_M = 20            #                                         <= 20 m = ok, worse = weak
 PATH_SIMPLIFY_M = 4           # ignore wiggles smaller than this (GPS wobble) when finding turns
 
 # Door detection ("Door ahead. Open the door to continue")
