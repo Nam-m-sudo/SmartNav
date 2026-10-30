@@ -182,7 +182,9 @@ class DoorDetector:
     4 box numbers + one score per class, exactly like normal YOLO.
     """
 
-    def __init__(self, model_path, threads=None):
+    def __init__(self, model_path, threads=None, conf=None, label="door"):
+        self.conf = config.DOOR_CONF if conf is None else conf
+        self.label = label
         opts = ort.SessionOptions()
         opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
         threads = config.YOLO_THREADS if threads is None else threads
@@ -207,7 +209,7 @@ class DoorDetector:
         out = self.session.run(None, {self.input_name: blob})[0][0]      # (4 + nc [+ masks], 8400)
         preds = out[:4 + self.nc].T
         scores = preds[:, 4:].max(axis=1)
-        keep = scores >= config.DOOR_CONF
+        keep = scores >= self.conf
         dets = []
         if keep.any():
             cx, cy, bw, bh = preds[keep, :4].T
@@ -218,8 +220,16 @@ class DoorDetector:
             x2 = np.clip((cx + bw / 2 - pad_x) / scale, 0, fw)
             y2 = np.clip((cy + bh / 2 - pad_y) / scale, 0, fh)
             idx = cv2.dnn.NMSBoxes(np.stack([x1, y1, x2 - x1, y2 - y1], 1).tolist(), sc.tolist(),
-                                   config.DOOR_CONF, config.NMS_IOU)
-            dets = [{"label": "door", "conf": float(sc[i]),
+                                   self.conf, config.NMS_IOU)
+            dets = [{"label": self.label, "conf": float(sc[i]),
                      "box": [float(x1[i]), float(y1[i]), float(x2[i]), float(y2[i])]}
                     for i in np.array(idx).flatten()]
         return dets, (time.perf_counter() - t0) * 1000
+
+
+class StairsDetector(DoorDetector):
+    """Part 8 step 5: finds STAIRS with the same kind of open-vocabulary model
+    (YOLOE-11s exported with the prompt "stairs" - see models/README.md)."""
+
+    def __init__(self, model_path, threads=None):
+        super().__init__(model_path, threads=threads, conf=config.STAIRS_CONF, label="stairs")

@@ -18,26 +18,15 @@ const nowS = () => performance.now() / 1000;
 // ---------------------------------------------------------------------------
 // Route messages politely wait for obstacle warnings
 // ---------------------------------------------------------------------------
-let navPending = null;
-
-function obstacleBusy() {
-  const o = window.smartnavObstacle;
-  return o && o.urgency >= 2 && performance.now() - o.t < 2500;
-}
-
-function navSay(text, urgency) {
+// Open Day fix 2: route messages go through sayWhenQuiet (app.js): they wait until
+// the obstacle voice has FINISHED, then speak - obstacle first, navigation after.
+// Important ones ("Turn left now", "You have reached your destination") go first
+// in that queue and are kept up to 30 s; ordinary ones 15 s.
+function navSay(text, urgency, opts = {}) {
   const el = document.getElementById("outStatus");
   if (el) { el.textContent = text; el.hidden = false; }
-  if (obstacleBusy()) { navPending = { text, urgency, t: nowS() }; return; }
-  tell(text, urgency);
+  sayWhenQuiet(text, urgency, { important: !!opts.important, key: opts.important ? null : "route" });
 }
-
-setInterval(() => {                       // deliver a waiting route message once the way is clear
-  if (navPending && !obstacleBusy()) {
-    if (nowS() - navPending.t < 12) speaker.say(navPending.text, navPending.urgency);
-    navPending = null;
-  }
-}, 500);
 
 const navigator_ = new Navigator(navSay);
 navigator_.onReroute = () => {
@@ -51,7 +40,6 @@ let savedReassure = null;
 document.addEventListener("smartnav:route", (e) => {
   const route = e.detail;
   navigator_.setRoute(route, nowS());
-  navPending = null;
   // while navigating, the route gives the "keep going" updates - switch the obstacle reminder off
   if (route && savedReassure === null) {
     savedReassure = settings.reassureS;
@@ -61,6 +49,13 @@ document.addEventListener("smartnav:route", (e) => {
     savedReassure = null;
   }
 });
+
+/** Direction you are WALKING, from GPS (only when really moving), or null. */
+function walkingCourse() {
+  const p = outdoor.pos;
+  if (p && p.heading !== null && p.heading !== undefined && !isNaN(p.heading) && (p.speed || 0) > 0.7) return p.heading;
+  return null;
+}
 
 function currentHeading() {
   const h = compass.get();
@@ -74,7 +69,7 @@ document.addEventListener("smartnav:gps", (e) => {
   const pos = e.detail;
   if (recording.on) recordPoint(pos);
   if (!outdoor.route) return;
-  navigator_.update(pos, currentHeading(), nowS());
+  navigator_.update(pos, currentHeading(), nowS(), walkingCourse());
   highlightStep();
 });
 
@@ -217,19 +212,50 @@ document.getElementById("recordBtn").addEventListener("click", async () => {
                     max_acc_m: recording.accs.length ? Math.round(Math.max(...recording.accs)) : null,
                     kept: recording.accs.length, skipped: recording.skipped,
                     duration_s: Math.round(nowS() - recording.t0) };
-  let data;
-  try {
-    const resp = await fetch("/api/paths", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: end, start: recording.start, points: recording.points, quality }) });
-    data = await resp.json();
-  } catch (e) {
-    tell("Could not reach the laptop. The path was not saved.", 2);
+  const body = { name: end, start: recording.start, points: recording.points, quality };
+  const data = await savePath(body);
+  if (!data) {
+    // laptop not reachable right now: keep the path ON THE PHONE and save it later
+    pendingPaths.push(body);
+    storePending();
+    tell("The laptop is not reachable. The path is kept on the phone and will be saved when the connection is back.", 2);
     return;
   }
   if (!data.ok) { tell(data.error || "Could not save the path", 2); return; }
-  let msg = data.start
+  announceSaved(data);
+});
+
+
+// ---------------------------------------------------------------------------
+// Never lose a recorded path (Part 8 step 3): if the laptop can't be reached
+// when you tap Stop and save, the path waits on the phone and is saved
+// automatically as soon as the connection is back.
+// ---------------------------------------------------------------------------
+const PENDING_KEY = "smartnav.pendingPaths";
+let pendingPaths = [];
+try { pendingPaths = JSON.parse(localStorage.getItem(PENDING_KEY)) || []; } catch (e) { pendingPaths = []; }
+function storePending() {
+  try { localStorage.setItem(PENDING_KEY, JSON.stringify(pendingPaths)); } catch (e) { /* private mode: memory only */ }
+}
+
+/** POST a path. Returns the server's answer, or null if the laptop was not reachable. */
+async function savePath(body) {
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 8000);
+    const resp = await fetch("/api/paths", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body), signal: ctrl.signal });
+    clearTimeout(timer);
+    return await resp.json();
+  } catch (e) {
+    return null;
+  }
+}
+
+function announceSaved(data, late = false) {
+  let msg = (late ? "Path saved now. " : "") + (data.start
     ? `Saved the path from ${data.start} to ${data.end}, ${sayDist(data.length_m)}. Say either name in Where to.`
-    : `Saved the path to ${data.end}, ${sayDist(data.length_m)}. Say its name in Where to.`;
+    : `Saved the path to ${data.end}, ${sayDist(data.length_m)}. Say its name in Where to.`);
   if (data.quality === "weak") {
     msg += " Warning: the GPS was weak on this path. Record it again in daylight or a more open area if you can.";
   } else if (data.quality === "ok") {
@@ -240,7 +266,25 @@ document.getElementById("recordBtn").addEventListener("click", async () => {
   tell(msg, data.quality === "weak" ? 2 : 1);
   document.getElementById("placesPanel").open = true;
   refreshPlaces();
-});
+}
+
+let retrying = false;
+setInterval(async () => {
+  if (!pendingPaths.length || retrying) return;
+  retrying = true;
+  try {
+    const body = pendingPaths[0];
+    const data = await savePath(body);
+    if (data) {                                   // laptop answered (saved, or refused with a reason)
+      pendingPaths.shift();
+      storePending();
+      if (data.ok) announceSaved(data, true);
+      else tell("A kept path could not be saved: " + (data.error || "error"), 2);
+    }
+  } finally {
+    retrying = false;
+  }
+}, 5000);
 
 // ---------------------------------------------------------------------------
 // Tap the map -> save that point as a place, or go there

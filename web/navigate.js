@@ -25,13 +25,17 @@ const NAV_DEFAULTS = {
   arriveM: 12,           // closer than this to the destination = arrived
   offRouteM: 25,         // farther than this from the route line ...
   offRouteFixes: 3,      // ... for 3 GPS fixes in a row = off route
-  rerouteGapS: 30,       // don't ask for a new route more often than this
+  rerouteGapS: 45,       // don't ask for a new route more often than this
   pauseAccM: 40,         // GPS worse than this -> pause turn instructions
   resumeAccM: 30,        // ... resume when better than this
   progressS: 30,         // "Continue ... 120 metres to the next turn" every 30 s if quiet
   directEveryS: 12,      // direct guidance: repeat direction this often
   wrongWayDeg: 120,      // facing more than this away from the route = wrong way
-  wrongWayFixes: 3,
+  wrongWayFixes: 3,      // ... for this many fixes when the WALKING direction (GPS) says so
+  wrongWayCompassFixes: 5,   // Open Day fix: the phone compass alone is often off outdoors
+                             // (vehicles, metal gates, held at an angle) -> needs more proof
+  wrongWayRepeatS: 30,   // and is said at most every 30 s
+  arriveRepeatS: 6,      // "You have reached your destination" is said again once, 6 s later
 };
 
 // ---------------------------------------------------------------------------
@@ -120,7 +124,11 @@ class Navigator {
 
   setRoute(route, now = 0) {
     this.route = route;
-    this.state = { arrived: false, paused: false, offCount: 0, wrongCount: 0, lastReroute: -1e9,
+    // the re-route pause survives a NEW route (before: it was reset, so a new route could be
+    // replaced again 3 seconds later -> "New route ..." over and over)
+    if (this.lastRerouteAt === undefined) this.lastRerouteAt = -1e9;
+    this.state = { arrived: false, arrivedAt: 0, arriveRepeated: false, paused: false, offCount: 0, wrongCount: 0,
+                   lastReroute: this.lastRerouteAt, joined: false,
                    lastSpoke: now, lastWrongWay: -1e9, prep: {}, done: {}, directSide: null,
                    directSideCount: 0, toldStartSide: false };
     if (!route) return;
@@ -131,15 +139,27 @@ class Navigator {
     this.stepAt = route.steps.map((s) => this.cum[Math.min(s.way_points[0], c.length - 1)]);
   }
 
-  speak(text, urgency, now) {
+  speak(text, urgency, now, opts) {
     this.state.lastSpoke = now;
-    this.say(text, urgency);
+    this.say(text, urgency, opts || {});
     return text;
   }
 
-  /** Call on every GPS fix. pos = {lat, lon, acc}; heading = degrees from north or null; now = seconds. */
-  update(pos, heading, now) {
+  /** "You have reached your destination" (name added when it is a real place name). */
+  arrivalText() {
+    const name = this.route && this.route.to && this.route.to.name;
+    const real = name && !/^the point on the map$/i.test(name);
+    return "You have reached your destination" + (real ? `, ${name}` : "") + ".";
+  }
+
+  /** Call on every GPS fix. pos = {lat, lon, acc}; heading = degrees from north or null; now = seconds.
+   *  course = direction you are WALKING (from GPS, only when moving) or null. */
+  update(pos, heading, now, course = null) {
     const r = this.route, st = this.state;
+    if (r && st.arrived && !st.arriveRepeated && now - st.arrivedAt >= this.opts.arriveRepeatS) {
+      st.arriveRepeated = true;                        // said once more, in case a warning talked over it
+      return this.speak(this.arrivalText(), 2, now, { important: true });
+    }
     if (!r || st.arrived || !pos) return null;
     const o = this.opts, me = [pos.lat, pos.lon];
 
@@ -162,7 +182,8 @@ class Navigator {
     const toDest = distM(me, dest);
     if (toDest <= Math.max(o.arriveM, Math.min(pos.acc, 20))) {
       st.arrived = true;
-      return this.speak(`You have arrived at ${r.to.name}.`, 2, now);
+      st.arrivedAt = now;
+      return this.speak(this.arrivalText(), 2, now, { important: true });
     }
 
     // 3) nearby place with no mapped path: steer by compass
@@ -178,11 +199,21 @@ class Navigator {
       if (Math.abs(rel) > 30) return this.speak(`The route starts ${sideWords(rel)}.`, 1, now);
     }
 
-    // off route?
-    if (pr.off > Math.max(o.offRouteM, pos.acc * 1.5)) {
+    // off route? Only after you have reached the route once - if you START away from the
+    // mapped path (inside a campus / building), "The route starts to your left" guides you to it.
+    if (pr.off <= o.offRouteM) st.joined = true;
+    if (!st.joined && st.toldStartSide && now - st.lastSpoke > o.progressS) {
+      const tgt = r.coords[Math.min(pr.seg, r.coords.length - 1)];
+      const b = bearingDeg(me, tgt);
+      const where = heading !== null && heading !== undefined ? sideWords(angleDiff(heading, b))
+        : "towards the " + compassWord(b);
+      return this.speak(`The route starts ${where}, ${sayDist(pr.off)}.`, 1, now);
+    }
+    if (st.joined && pr.off > Math.max(o.offRouteM, pos.acc * 1.5)) {
       st.offCount += 1;
       if (st.offCount >= o.offRouteFixes && now - st.lastReroute > o.rerouteGapS) {
         st.lastReroute = now;
+        this.lastRerouteAt = now;
         st.offCount = 0;
         if (this.onReroute) this.onReroute();
         return this.speak("You are off the route. Finding a new route.", 2, now);
@@ -192,10 +223,15 @@ class Navigator {
     }
 
     // facing the wrong way? (only when we really know the heading)
-    if (heading !== null && heading !== undefined && pr.off < o.offRouteM) {
-      if (Math.abs(angleDiff(heading, segB)) > o.wrongWayDeg) st.wrongCount += 1;
+    // Open Day fix: the WALKING direction from GPS is trusted over the compass.
+    // Walking the right way while the compass is confused = no false alarm.
+    const useCourse = course !== null && course !== undefined && !isNaN(course);
+    const dir = useCourse ? course : heading;
+    if (dir !== null && dir !== undefined && pr.off < o.offRouteM) {
+      if (Math.abs(angleDiff(dir, segB)) > o.wrongWayDeg) st.wrongCount += 1;
       else st.wrongCount = 0;
-      if (st.wrongCount >= o.wrongWayFixes && now - st.lastWrongWay > 20) {
+      const need = useCourse ? o.wrongWayFixes : o.wrongWayCompassFixes;
+      if (st.wrongCount >= need && now - st.lastWrongWay > o.wrongWayRepeatS) {
         st.lastWrongWay = now;
         st.wrongCount = 0;
         return this.speak("You are facing the wrong way. Turn around.", 2, now);
@@ -217,7 +253,7 @@ class Navigator {
     }
     if (toTurn <= o.nowM) {
       st.done[k] = true;
-      return this.speak(nowPhrase(step) + (step.name ? ` onto ${step.name}` : "") + ".", 2, now);
+      return this.speak(nowPhrase(step) + (step.name ? ` onto ${step.name}` : "") + ".", 2, now, { important: true });
     }
     if (toTurn <= o.prepareM && !st.prep[k]) {
       st.prep[k] = true;

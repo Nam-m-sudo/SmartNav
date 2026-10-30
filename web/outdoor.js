@@ -262,7 +262,9 @@ async function findAndRoute(text) {
     return;
   }
   const where = best.distance_m !== undefined ? `, ${sayDist(best.distance_m)} away` : "";
-  tell(`Found ${best.source === "saved" ? "saved place " : ""}${best.label}${where}. Getting the route.`, 2);
+  // recorded paths announce "Getting route to ..." themselves - don't say it twice
+  tell(`Found ${best.source === "saved" ? "saved place " : ""}${best.label}${where}.` +
+       (best.path || best.paths ? "" : " Getting the route."), 2);
   planRoute(best);
 }
 
@@ -311,7 +313,10 @@ async function planRoute(dest, { reroute = false } = {}) {
   }
   if (!data.ok) { tell(data.error || "Could not get a route", 2); return; }
   setRoute(data.route);
-  tell((reroute ? "New route. " : "") + data.route.summary, 2);
+  // Open Day fix: a new route after going off the route is announced SHORT (the full summary
+  // repeated again and again was the "New route ... 180 metres ..." loop)
+  if (reroute) sayWhenQuiet("New route found.", 1, { key: "route" });
+  else tell(data.route.summary, 2);
 }
 
 function setRoute(route) {

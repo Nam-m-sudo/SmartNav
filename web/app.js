@@ -39,8 +39,9 @@ const state = {
 // ---------------------------------------------------------------------------
 const SETTINGS_KEY = "smartnav.voice";
 const settings = Object.assign(
-  { enabled: true, rate: 1.05, detail: "full", reassureS: 15, beeps: true, lens: "wide" },
+  { enabled: true, rate: 1.15, detail: "full", reassureS: 15, beeps: true, lens: "wide" },
   loadSettings());
+if (settings.rate === 1.05) settings.rate = 1.15;    // Open Day final: "Normal" voice is a bit faster now
 
 function loadSettings() {
   try { return JSON.parse(localStorage.getItem(SETTINGS_KEY)) || {}; } catch (e) { return {}; }
@@ -84,6 +85,39 @@ document.querySelectorAll(".seg").forEach((seg) => {
 
 /** System messages (connection etc.) - always spoken, even if guidance voice is off. */
 function system(text, urgency = 1) { speaker.say(text, urgency); }
+
+// ---------------------------------------------------------------------------
+// Open Day fix 2: route messages ("In 30 metres, turn left") and one-off notices
+// ("Busy road ...") NEVER talk over the obstacle voice. They wait in this queue
+// until the obstacle sentence has finished and the voice has been quiet for a
+// moment, then they are said - obstacle first, navigation after.
+// ---------------------------------------------------------------------------
+const quietQueue = [];
+const QUIET_GAP_MS = 700;                 // pause after the obstacle sentence before the route speaks
+
+function sayWhenQuiet(text, urgency = 1, opts = {}) {
+  const item = { text, urgency, t: Date.now(), important: !!opts.important,
+                 maxWaitMs: (opts.maxWaitS || (opts.important ? 30 : 15)) * 1000, key: opts.key || null };
+  if (item.key) {                          // a newer message of the same kind replaces the old one
+    const i = quietQueue.findIndex((q) => q.key === item.key);
+    if (i >= 0) quietQueue.splice(i, 1);
+  }
+  quietQueue.push(item);
+}
+
+setInterval(() => {
+  const now = Date.now();
+  for (let i = quietQueue.length - 1; i >= 0; i--) {
+    if (now - quietQueue[i].t > quietQueue[i].maxWaitMs) quietQueue.splice(i, 1);   // too old: useless now
+  }
+  if (!quietQueue.length || !speaker.quietFor(QUIET_GAP_MS)) return;
+  const o = window.smartnavObstacle;
+  if (o && o.urgency >= 3 && now - o.t < 2500) return;     // a Stop is going on: wait
+  let k = quietQueue.findIndex((q) => q.important);           // important first ("You have reached ...")
+  if (k < 0) k = 0;
+  const item = quietQueue.splice(k, 1)[0];
+  speaker.say(item.text, item.urgency);
+}, 250);
 
 function vibrate(pattern) {
   // Android only - iPhone browsers ignore this silently
@@ -174,6 +208,50 @@ async function openCamera() {
   return stream;
 }
 
+// ---------------------------------------------------------------------------
+// Torch (phone flashlight) - Part 8 step 3. Lights the ground 2-4 m ahead at
+// night so the camera can see steps and obstacles. Works on Android Chrome and
+// on iPhone Safari (iOS 17.5+); not every lens has a torch (the 0.5x lens may
+// not - then switch to Normal 1x in Settings).
+// ---------------------------------------------------------------------------
+state.torch = false;
+
+async function applyTorch(on, { speak = true } = {}) {
+  const track = state.stream && state.stream.getVideoTracks()[0];
+  if (!track) {
+    if (speak) speaker.say("Tap Start first, then switch the torch on", 2);
+    return false;
+  }
+  try {
+    await track.applyConstraints({ advanced: [{ torch: on }] });
+    const s = track.getSettings ? track.getSettings() : {};
+    if (on && s.torch === false) throw new Error("torch ignored");
+    state.torch = on;
+    showTorch();
+    if (speak) speaker.say(on ? "Torch on" : "Torch off", 1);
+    return true;
+  } catch (e) {
+    state.torch = false;
+    showTorch();
+    if (speak && on) {
+      speaker.say(state.lens === "wide"
+        ? "The torch does not work with the wide lens on this phone. Choose Normal lens in Settings, then try again."
+        : "The torch is not available in this browser.", 2);
+    }
+    return false;
+  }
+}
+
+function showTorch() {
+  const b = $("torchBtn");
+  if (!b) return;
+  b.textContent = state.torch ? "🔦 Torch: ON" : "🔦 Torch: off";
+  b.classList.toggle("on", state.torch);
+  b.setAttribute("aria-pressed", state.torch);
+}
+
+$("torchBtn").addEventListener("click", () => { speaker.unlock(); applyTorch(!state.torch); });
+
 function showLens() {
   const chip = $("camChip");
   if (chip && !state.glasses) chip.textContent = state.lens === "wide" ? "Phone camera · 0.5x" : "Phone camera · 1x";
@@ -182,8 +260,10 @@ function showLens() {
 async function switchLens() {
   try {
     if (state.stream) state.stream.getTracks().forEach((t) => t.stop());
+    const wantTorch = state.torch;
     state.stream = await openCamera();
     speaker.say(state.lens === "wide" ? "Wide lens on" : "Normal lens on", 1);
+    if (wantTorch) applyTorch(true, { speak: false });
   } catch (e) {
     showWarning("Camera could not restart: <b>" + e.name + "</b>. Tap Stop, then Start.");
   }
@@ -367,7 +447,8 @@ async function sendLoop() {
       const resp = await fetchTimed("/api/frame", {
         method: "POST",
         headers: { "Content-Type": "image/jpeg", "X-Round-Trip-Ms": String(Math.round(state.lastRtt)),
-                   "X-Lens": state.lens },
+                   "X-Lens": state.lens,
+                   "X-Steps-Per-S": String(window.smartnavCadence ? window.smartnavCadence().toFixed(2) : 0) },
         body: blob,
         cache: "no-store",
       }, netCfg().timeout_ms);
@@ -438,7 +519,13 @@ async function listenLoop() {
 function handleResult(result) {
   state.lastResult = result;
   const objects = result.objects || [];
-  if (!state.glasses) drawBoxes(objects);     // glasses mode shows the laptop's own drawing
+  // Part 8 step 5: the stairs box is drawn too (purple-ish gold), so the audience sees it
+  const st = result.stairs;
+  const extra = st && st.seen && st.box
+    ? [{ label: "stairs" + (st.dir ? " " + st.dir : ""), box: st.box, priority: 2, visible: true,
+         distance_m: st.dist_m === undefined ? null : st.dist_m }] : [];
+  if (!state.glasses) drawBoxes(objects.concat(extra));     // glasses mode shows the laptop's own drawing
+  if (window.handleAwareness) window.handleAwareness(result);   // aware.js: one-off notices, stairs question
   const g = result.guidance;
   // remembered so route instructions can wait while an obstacle is being announced
   window.smartnavObstacle = { urgency: g ? g.urgency : 0, t: performance.now() };
@@ -450,7 +537,11 @@ function handleResult(result) {
     // no depth model running -> only describe what YOLO sees
     setGuidance(objects.length ? describeScene({ objects: objects.slice(0, 1) }) : "Path clear", objects.length ? 1 : 0);
   }
-  const seen = objects.slice(0, 3)
+  // Open Day fix: outdoors, parked cars 12-15 m away cluttered the "Seen" line -> only things within 10 m
+  const near = result.mode === "outdoor"
+    ? objects.filter((o) => o.distance_m === null || o.distance_m === undefined || o.distance_m <= 10)
+    : objects;
+  const seen = near.slice(0, 3)
     .map((o) => o.label + (o.distance_m !== null ? " " + o.distance_m.toFixed(1) + " m" : ""));
   $("guidanceSub").textContent = seen.length ? "Seen: " + seen.join(", ") : "";
 }
@@ -538,6 +629,8 @@ async function start() {
 
 function stop() {
   state.running = false;
+  state.torch = false;            // stopping the camera switches the light off
+  showTorch();
   if (state.stream) state.stream.getTracks().forEach((t) => t.stop());
   state.stream = null;
   if (state.wakeLock) { state.wakeLock.release().catch(() => {}); state.wakeLock = null; }
@@ -574,7 +667,7 @@ $("aroundBtn").addEventListener("click", () => {
 
 $("voiceTestBtn").addEventListener("click", () => {
   speaker.unlock();
-  speaker.say("Voice guidance is working. Chair ahead. Turn left.", 2);
+  speaker.say("Voice guidance is working. Chair ahead. Move to your left.", 2);
   vibrate(200);
 });
 

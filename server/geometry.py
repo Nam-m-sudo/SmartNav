@@ -62,7 +62,8 @@ class FloorTracker:
                 return self.update(None, None)
         else:
             s_new = manual
-        a = config.FLOOR_SMOOTHING
+        # outdoors the rough ground makes each frame's floor fit wobble by +-5 deg -> follow it more slowly
+        a = config.FLOOR_SMOOTHING_OUTDOOR if self.mode == "outdoor" else config.FLOOR_SMOOTHING
         if self.normal is None:
             self.normal, self.scale = normal, s_new
         else:
@@ -144,6 +145,42 @@ def fit_floor(x, y, z, rows, h):
     return n, float(-n @ c), frac
 
 
+def ground_profile(fwd, side, height):
+    """Height of the GROUND at every forward distance (outdoor slopes).
+
+    Analogy: walking up a ramp, you don't call the ramp a wall - you feel the
+    ground rise gently under your feet. We walk outwards from the phone in
+    25 cm steps: in each step the ground may rise or fall only a little
+    (a slope up to ~GROUND_MAX_SLOPE_DEG). Points that fit that gentle change
+    are ground; anything jumping up sharply (a kerb, a step, a pole, a car)
+    is NOT followed - it stays an obstacle. A sharp drop (stairs down) is not
+    followed either, so drop-offs are still found.
+    Returns an array (same shape as fwd) with the ground height under each point."""
+    b = config.GROUND_BIN_M
+    nb = int(config.OBSTACLE_RANGE_M / b) + 2
+    idx = np.clip((fwd / b).astype(int), 0, nb - 1)
+    lane = np.abs(side) < config.GROUND_LANE_HALF_M
+    max_step = b * math.tan(math.radians(config.GROUND_MAX_SLOPE_DEG)) + config.GROUND_NOISE_M
+    prof = np.zeros(nb)
+    g = 0.0                                  # the fitted floor near your feet = height 0
+    misses = 0
+    for k in range(nb):
+        if k * b < config.GROUND_START_M:    # very close: trust the fitted floor
+            prof[k] = 0.0
+            continue
+        sel = lane & (idx == k)
+        hs = height[sel]
+        win = max_step * (1 + 0.5 * misses)    # a bit wider after a gap (slope continued behind something)
+        cand = hs[(hs > g - win) & (hs < g + win)]
+        if cand.size >= config.GROUND_MIN_POINTS:
+            g = float(np.percentile(cand, 40))
+            misses = 0
+        else:
+            misses = min(misses + 1, 1)      # nothing like ground here (an obstacle hides it): keep the last height
+        prof[k] = g
+    return prof[idx]
+
+
 def analyze(depth, floor_tracker):
     """
     Returns a dict with:
@@ -173,14 +210,32 @@ def analyze(depth, floor_tracker):
     fwd = x * forward_axis[0] + y * forward_axis[1] + z * forward_axis[2]
     side = x * side_axis[0] + y * side_axis[1] + z * side_axis[2]
 
-    obstacle = ((height > config.OBSTACLE_MIN_HEIGHT_M) & (height < config.OBSTACLE_MAX_HEIGHT_M)
-                & (fwd > 0.1) & (fwd < config.OBSTACLE_RANGE_M))
+    # OUTDOORS the ground is not one flat plane (ramps, driveway slopes, the
+    # camber of a road, and the depth model bending far ground upwards). Measured
+    # the height of the ground itself at every distance ahead and measure
+    # "how high above the ground RIGHT THERE" instead of above one flat floor.
+    ground = None
+    if floor_tracker.mode == "outdoor" and config.GROUND_FOLLOW_OUTDOOR and floor_tracker.found_last:
+        ground = ground_profile(fwd, side, height)
+        height = height - ground
+
+    # anything sticking up 12 cm+ (used for the STEP check, indoors and outdoors)
+    low_obstacle = ((height > config.OBSTACLE_MIN_HEIGHT_M) & (height < config.OBSTACLE_MAX_HEIGHT_M)
+                    & (fwd > 0.1) & (fwd < config.OBSTACLE_RANGE_M))
+    # what BLOCKS walking: indoors the same; outdoors only knee-high things count
+    # (mud ridges, ruts and broken paving are walked over, not around)
+    outdoor = floor_tracker.mode == "outdoor"
+    min_pts = config.MIN_OBSTACLE_POINTS_OUTDOOR if outdoor else config.MIN_OBSTACLE_POINTS
+    if outdoor:
+        obstacle = low_obstacle & (height > config.OBSTACLE_MIN_HEIGHT_OUTDOOR_M)
+    else:
+        obstacle = low_obstacle
     floor = np.abs(height) < config.FLOOR_INLIER_M * 2
 
     # nearest obstacle in the corridor straight ahead (your body width + margin)
     in_path = obstacle & (np.abs(side) < config.PATH_HALF_WIDTH_M)
     path_nearest, path_xy = None, None
-    if in_path.sum() >= config.MIN_OBSTACLE_POINTS:
+    if in_path.sum() >= min_pts:
         vals = fwd[in_path]
         path_nearest = float(np.percentile(vals, 5))
         i = np.argmin(np.abs(np.where(in_path, fwd, 1e9) - path_nearest))
@@ -223,7 +278,7 @@ def analyze(depth, floor_tracker):
 
         # STEPS UP: the nearest thing in the corridor is LOW (a step), and spans
         # the whole width (a wall or chair is tall / narrow)
-        near_obs = obstacle & corridor
+        near_obs = low_obstacle & corridor
         if near_obs.sum() >= config.MIN_OBSTACLE_POINTS:
             f0 = np.percentile(fwd[near_obs], 5)
             band = near_obs & (fwd < f0 + 0.25)
@@ -231,6 +286,12 @@ def analyze(depth, floor_tracker):
                     and np.median(height[band]) >= config.STEP_MIN_HEIGHT_M.get(floor_tracker.mode, 0.12)
                     and coverage(band) >= config.DROP_MIN_COVERAGE):
                 step_up = float(f0)
+                if ground is not None:
+                    # outdoors a real step / kerb is a SHARP edge: flat ground just
+                    # before it. (Broken paving, drains and gentle bumps are not steps.)
+                    before = corridor & (fwd > f0 - 0.5) & (fwd < f0 - 0.05)
+                    if before.sum() < 5 or abs(float(np.median(height[before]))) > 0.05:
+                        step_up = None
 
     # HEADINGS (used by the planner): for each possible walking direction,
     # how far could a 70 cm-wide body walk before touching an obstacle?
@@ -245,11 +306,58 @@ def analyze(depth, floor_tracker):
         f2 = fwd * math.cos(a) + side * math.sin(a)       # distance along that direction
         s2 = side * math.cos(a) - fwd * math.sin(a)       # sideways offset from it
         m = obstacle & (np.abs(s2) < config.PATH_HALF_WIDTH_M) & (f2 > 0.1)
-        clear = float(np.percentile(f2[m], 5)) if m.sum() >= config.MIN_OBSTACLE_POINTS else config.OBSTACLE_RANGE_M
+        clear = float(np.percentile(f2[m], 5)) if m.sum() >= min_pts else config.OBSTACLE_RANGE_M
         # same direction, but a SLIM corridor (squeezing through a narrow gap)
         mn = obstacle & (np.abs(s2) < config.NARROW_HALF_WIDTH_M) & (f2 > 0.1)
-        narrow = float(np.percentile(f2[mn], 5)) if mn.sum() >= config.MIN_OBSTACLE_POINTS else config.OBSTACLE_RANGE_M
+        narrow = float(np.percentile(f2[mn], 5)) if mn.sum() >= min_pts else config.OBSTACLE_RANGE_M
         headings.append({"deg": deg, "clear_m": round(clear, 2), "narrow_m": round(narrow, 2)})
+
+    # A FLIGHT OF STAIRS going up (Open Day final, no stairs model): straight ahead the
+    # lowest surface rises steadily with distance, like a ramp of 17-45 degrees. A wall
+    # rises all at once (no slope), flat floor / ramps rise much less.
+    stairs_up, stairs_slope = None, None
+    corr = (np.abs(side) < config.PATH_HALF_WIDTH_M + 0.15) & (fwd > 0.3) & (fwd < config.STAIRS_SLOPE_RANGE_M) & \
+        (height > -0.3) & (height < 2.2)
+    if corr.sum() >= 40 and floor_tracker.found_last:          # needs the real floor as the reference
+        fs, hs, ss = fwd[corr], height[corr], side[corr]
+        bins = np.arange(0.3, config.STAIRS_SLOPE_RANGE_M + 0.01, 0.2)
+        F, H = [], []
+        for lo in bins[:-1]:
+            m = (fs >= lo) & (fs < lo + 0.2)
+            if m.sum() >= 5:
+                F.append(lo + 0.1)
+                H.append(float(np.percentile(hs[m], 20)))      # the treads (lowest surface), not the risers
+        F, H = np.array(F), np.array(H)
+        rise = np.where(H > 0.08)[0]                            # where the surface starts going up
+        if len(rise) and len(F) - rise[0] >= 4:
+            k = rise[0]
+            Fk, Hk = F[k:], H[k:]
+            a, b = np.polyfit(Fk, Hk, 1)
+            pred = a * Fk + b
+            r2 = 1 - ((Hk - pred) ** 2).sum() / max(((Hk - Hk.mean()) ** 2).sum(), 1e-6)
+            stairs_slope = round(float(a), 2)
+            # steps run across the WHOLE width: left half and right half both rise there
+            both = True
+            for f0 in Fk[1:4]:
+                m = (fs >= f0 - 0.1) & (fs < f0 + 0.1)
+                l, r = m & (ss < -0.1), m & (ss > 0.1)
+                if l.sum() < 3 or r.sum() < 3 or np.percentile(hs[l], 20) < 0.08 or np.percentile(hs[r], 20) < 0.08:
+                    both = False
+            if (config.STAIRS_SLOPE_MIN <= a <= config.STAIRS_SLOPE_MAX and r2 >= 0.9 and both
+                    and len(Fk) >= 5 and Hk[0] < 0.4 and np.all(np.diff(Hk) > -0.1)):   # starts low, keeps going up
+                stairs_up = float(Fk[0] - 0.1)
+
+    # WALLS right beside you (Part 8 step 8): tall things (1 m+ above the floor) within
+    # arm's reach to the left / right, just ahead of you. Used on the stairs and with
+    # people: "Wall on your left. Keep to your right". (Steps ahead are lower than 1 m
+    # this close, so the staircase itself does not count as a wall.)
+    tall = (height > config.WALL_MIN_H_M) & (height < config.OBSTACLE_MAX_HEIGHT_M) & \
+        (fwd > 0.05) & (fwd < config.WALL_FWD_M) & (np.abs(side) > config.WALL_MIN_SIDE_M) & \
+        (np.abs(side) < config.WALL_MAX_SIDE_M)
+    wl = tall & (side < 0)
+    wr = tall & (side > 0)
+    wall_left = float(np.percentile(-side[wl], 10)) if wl.sum() >= config.MIN_OBSTACLE_POINTS else None
+    wall_right = float(np.percentile(side[wr], 10)) if wr.sum() >= config.MIN_OBSTACLE_POINTS else None
 
     # pitch: how far the phone is tilted down (0 = level)
     pitch = math.degrees(math.asin(np.clip(-n[2], -1, 1)))
@@ -269,6 +377,13 @@ def analyze(depth, floor_tracker):
         "drop_depth_m": round(drop_depth, 2) if drop_depth is not None else None,
         "step_up_m": round(step_up, 2) if step_up is not None else None,
         "headings": headings,
+        "stairs_up_m": round(stairs_up, 2) if stairs_up is not None else None,
+        "stairs_slope": stairs_slope,
+        "wall_left_m": round(wall_left, 2) if wall_left is not None else None,
+        "wall_right_m": round(wall_right, 2) if wall_right is not None else None,
         "obstacle_mask": obstacle_mask,
         "floor_mask": floor_mask,
+        # Part 8 step 5: height above the ground on the coarse grid (NaN = not usable),
+        # used to tell stairs going UP from stairs going DOWN
+        "height_grid": np.where((fwd > 0.1) & (fwd < config.OBSTACLE_RANGE_M), height, np.nan).astype(np.float32),
     }

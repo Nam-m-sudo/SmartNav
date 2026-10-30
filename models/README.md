@@ -9,6 +9,7 @@ Large AI model files go here. They are NOT stored in Git (too big).
 | `depth_indoor.onnx` | Part 3 | `tools\export_depth.py indoor <hypersim .pth>` (see below) |
 | `depth_outdoor.onnx` | Part 3 (outdoor) | `tools\export_depth.py outdoor <vkitti .pth>` (see below) |
 | `door.onnx` | Part 7 (optional) | YOLOE-11s exported with the single class "door" (sent ready-made, 39 MB) |
+| `stairs.onnx` | Part 8 step 5 (optional) | YOLOE-11s exported with the single class "stairs" (sent ready-made, 39 MB) |
 
 ## Depth models: where the .pth files come from
 
@@ -36,3 +37,12 @@ m.export(format="onnx", imgsz=640, opset=12)      # -> rename to models\door.onn
 ```
 (Needs a recent ultralytics; the first run downloads a ~600 MB text model. That is why the ready-made 39 MB file is easier.)
 Licence: Ultralytics models (YOLOv8, YOLOE) are AGPL-3.0, fine for this academic project.
+
+## Stairs model (optional)
+`stairs.onnx` = the same YOLOE-11s, exported with the text prompt "stairs" ("stairs" scored clearly
+better than "staircase" on the staircase test video: 0.26-0.53 on real stairs):
+```
+from ultralytics import YOLOE
+m = YOLOE("yoloe-11s-seg.pt"); m.set_classes(["stairs"], m.get_text_pe(["stairs"]))
+m.export(format="onnx", imgsz=640, opset=12)      # -> rename to models\stairs.onnx
+```

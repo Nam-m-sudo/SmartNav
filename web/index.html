@@ -35,6 +35,16 @@
       <span id="guidanceSub" class="guidance-sub"></span>
     </button>
 
+    <!-- Part 8 step 5: "Stairs ahead. Do you want to go up or down?" (voice OR tap) -->
+    <section id="stairsAsk" class="stairs-ask" hidden aria-label="Stairs question">
+      <div class="stairs-q">🪜 Stairs ahead. Going up or down?</div>
+      <div class="three-btns">
+        <button id="stairsUp" class="mid-btn" data-choice="up" aria-label="Go up the stairs">⬆ Up</button>
+        <button id="stairsDown" class="mid-btn" data-choice="down" aria-label="Go down the stairs">⬇ Down</button>
+        <button id="stairsNo" class="mid-btn" data-choice="no" aria-label="Not taking the stairs">✕ No</button>
+      </div>
+    </section>
+
     <!-- Part 6: outdoor - where to go -->
     <section id="outdoor" class="outdoor" hidden aria-label="Outdoor route">
       <div class="gps-row"><span id="gpsText">GPS: off</span><span id="routeText" class="route-text"></span></div>
@@ -77,6 +87,7 @@
       <button id="repeatBtn" class="mid-btn" aria-label="Repeat last instruction">Repeat</button>
       <button id="aroundBtn" class="mid-btn" aria-label="What is around me">What's around?</button>
     </div>
+    <button id="torchBtn" class="small-btn wide torch-btn" aria-pressed="false" aria-label="Torch off. Tap to switch the phone light on">🔦 Torch: off</button>
 
     <details class="panel" id="settingsPanel">
       <summary>Settings</summary>
@@ -95,7 +106,7 @@
       <div class="setting">
         <span class="label">Speed</span>
         <div class="seg" data-key="rate">
-          <button data-v="0.9">Slow</button><button data-v="1.05">Normal</button><button data-v="1.3">Fast</button>
+          <button data-v="0.9">Slow</button><button data-v="1.15">Normal</button><button data-v="1.3">Fast</button>
         </div>
       </div>
       <div class="setting">
@@ -143,5 +154,7 @@
   <script src="/web/outdoor.js"></script>
   <script src="/web/navigate.js"></script>
   <script src="/web/navui.js"></script>
+  <script src="/web/aware.js"></script>
+  <script src="/web/steps.js"></script>
 </body>
 </html>

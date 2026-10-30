@@ -159,3 +159,13 @@ body.outdoor-mode .preview { height: 26vh; min-height: 170px; }
 .record-info.gps-good { border-left-color: var(--ok); }
 .record-info.gps-ok { border-left-color: #c9922e; }
 .record-info.gps-weak, .record-info.gps-too-weak { border-left-color: var(--bad); }
+
+/* Part 8 step 3: torch (phone flashlight) for walking at night */
+.torch-btn { margin-top: 10px; }
+.torch-btn.on { background: #e6af28; color: #1c120c; border-color: #e6af28; }
+
+/* Part 8 step 5: stairs question */
+.stairs-ask { background: #5a4020; border: 2px solid var(--gold); border-radius: 14px; padding: 12px; margin: 10px 0; }
+.stairs-q { font-size: 1.35rem; font-weight: 800; margin-bottom: 10px; }
+.three-btns { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+.three-btns .mid-btn { min-height: 64px; font-size: 1.2rem; }

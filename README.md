@@ -74,6 +74,39 @@ Open the phone page as usual. It shows **Glasses camera** at the top, sends no p
 - iPhone: switch Silent mode off, or the voice may not play.
 
 Voice rules: "Stop" cuts in at once, with a beep, and repeats every 2.5 s. A turn is said once and repeated every 5 s, or sooner if the obstacle gets 0.6 m closer. "Keep going" is said once when the path clears, then as a reminder every 15 s.
+
+Words: obstacle dodging says **"Move slightly to your left"** / **"Move to your right"** (street turns from the map still say "turn left/right", so the two are never confused). A warning that stays the same for a long time (e.g. "Slow down") is repeated only every 12 s.
+
+### Open Day fixes (Part 8 step 4)
+- Outdoors, only **knee-high (30 cm+)** unknown obstacles count. Mud ridges, ruts and puddles on a broken road no longer give "Obstacle ahead, 1.8 metres. Slow down". Kerbs/steps are still checked separately; people and vehicles are always caught by YOLO.
+- **"You have reached your destination"** cuts in over a normal warning (it used to wait behind "Slow down" and get lost), and is said once more 6 s later. "Turn left now" gets the same priority.
+- "You are facing the wrong way" trusts the GPS walking direction over the compass, needs more proof from the compass alone, and repeats at most every 30 s.
+- Spoken names: motorcycle → "bike", bicycle → "cycle". Outdoors the "Seen" line lists only things within 10 m.
+
+### Awareness: vehicles, people, busy road, stairs (Part 8 step 5, `server/awareness.py`)
+The planner only looks at your straight walking line. Awareness also watches the sides and things that MOVE (each object's position over the last 1.5 s; the phone's own turning is subtracted).
+
+| Situation | It says |
+|---|---|
+| Parked vehicle / standing person in your path (from 6 m / 4.5 m away) | "Truck ahead, 5 metres. Move slightly to your left" (the side with open space) - NOT "Stop" |
+| Things on both sides, gap in the middle | "Narrow gap. Go straight slowly" |
+| Vehicle MOVING across in front | "Stop. Vehicle crossing in front of you. Wait" (far: "Vehicle moving in front. Slow down and wait") |
+| Vehicle coming towards you | "Vehicle coming towards you. Move to your left" (close: starts with "Stop.") |
+| Moving vehicle very close beside you | "Vehicle close on your left. Keep to your right" |
+| Person within 1.3 m (even to the side) | "Person nearby. Walk slowly" / "Person coming towards you. Walk slowly" |
+| Many vehicles around (outdoor) | once a minute at most: "Busy road. Many vehicles around. Stay on the footpath and walk carefully." |
+| Stairs seen | "Stairs on your left. Do you want to go up or down? Say up, down, or no." then the phone listens (or tap ⬆ Up / ⬇ Down / ✕ No) |
+| After "down" (or "up") | "Stairs on your left. Move to your left" → "Stop. Stairs going down start here. Hold the railing and go down one step at a time" → "On the stairs. Hold the railing and go down slowly" |
+
+Voice order (Open Day fix 2): route messages and notices never talk over the obstacle voice - they wait until it has finished (+0.7 s), then speak. "Turn left now" / "You have reached your destination" go first in that queue.
+Outdoors the planner now reacts from 3.5 m (was 2.5 m), and the floor is followed more steadily on rough ground.
+
+Stairs (tested on the real staircase): very clear stairs (confidence 0.40+) are announced at once, so the question comes earlier; until you answer, the depth "Obstacle ahead" that IS the staircase is said as "Stairs ahead, 1.8 metres"; at the top, when the path ahead is clear and flat for 3 frames, it says "Flat floor now. You are off the stairs." and normal guidance resumes. Use the **Indoor** tab inside buildings (the outdoor depth model misjudges corridors).
+
+Walls and people (Part 8 step 8): a wall within ~0.5 m beside you (seen 3 frames running) gives "On the stairs. Wall on your left. Keep to your right and go up slowly" / "Stairs ahead. Wall on your left. Move to your right". People get a side: "Person nearby on your right. Keep to your left", "Person in front of you. Move to your left" (the open side, never into a wall), "Person in front of you. Stop and wait" (walls both sides), and near the stairs "Stairs ahead, 3 metres. Person on your left. Keep to your right". On the stairs people are warned from 2 m.
+
+Stairs need **`models/stairs.onnx`** (YOLOE-11s with the prompt "stairs", see `models/README.md`). Without it everything else still works.
+Self-test: `python tests\test_awareness.py`. Settings: the "Part 8 step 5" block at the end of `server/config.py`.
 Check the rules on the laptop: `node tests\test_voice.js` (needs Node.js; optional).
 
 ## Choosing the YOLO model
@@ -114,7 +147,7 @@ python tests\check_server.py
 - Outdoor depth model: until `models\depth_outdoor.onnx` exists, Outdoor mode keeps using the indoor depth model, so obstacle warnings stay on.
 
 ## Outdoor navigation (Part 7)
-- After a route is found, just walk: it speaks **"In 30 metres, turn left onto …"**, then **"Turn left now"**, and **"You have arrived"**.
+- After a route is found, just walk: it speaks **"In 30 metres, turn left onto …"**, then **"Turn left now"**, and **"You have reached your destination"**.
 - **Obstacles always win.** While "Stop" or another obstacle warning is being said, route instructions wait.
 - **Off the route** for 3 GPS fixes: "You are off the route. Finding a new route" (automatic).
 - **Facing the wrong way** (compass): "You are facing the wrong way. Turn around."
@@ -175,6 +208,49 @@ For places with no mapped footpaths (inside the apartment complex, the college c
 - Walk at normal speed, don't stop for long in the middle, follow the exact route a visitor should take.
 - Names: short and different from each other ("Main gate", "Tower 4 entrance", "Demo room block") - you will SAY them later.
 
+## Outdoor obstacle tuning (Part 8 step 3)
+Outdoors the ground is not flat like a room floor (ramps, driveway slopes, road camber), and the old code
+called the rising ground "Step ahead" or "Obstacle ahead". Now (OUTDOOR mode only - indoor is unchanged):
+- **Ground following:** the ground height is followed outwards in 25 cm steps; slopes up to ~12 deg are ground.
+  Only things rising SHARPLY above the ground right there are obstacles. (`GROUND_*` in config.py)
+- **Steps / kerbs** need a sharp edge with flat ground just before it, seen in 3 of 4 frames.
+- **Calmer planner:** the side with more OPEN SPACE overall is chosen (not the building side), a side must be
+  clearly better (+1 m), less "sticking" to the last side, a new instruction must repeat 3 times. (`PLANNER_OUTDOOR`)
+- **Ground-contact distance** for people, vehicles, animals, plants, benches: where the box touches the ground + phone height.
+- Recorded paths now say **"Getting route to ..."**.
+- **A recorded path is never lost:** if the laptop is not reachable when you tap Stop and save, the phone keeps it
+  and saves it automatically when the connection is back ("Path saved now"). Keep the page open until then
+  (with the tunnel, a new tunnel link = a new page, which cannot see the kept path).
+- Fewer tiny "slight" turns on recorded paths (GPS wobble smoothing 4 m -> 6 m).
+
+### Torch for walking at night (step 3 fix 1)
+Below Repeat / What's around there is **🔦 Torch**. Tap it after Start: the phone's flashlight lights the ground 2-4 m ahead.
+Works on iPhone Safari (iOS 17.5 or newer) and Android Chrome. The 0.5x lens may have no torch on some iPhones -
+then it says so: Settings -> Camera lens -> **Normal 1x**, and tap Torch again. Stop switches it off.
+
+### Doors and desks (step 3 fix 2, tuned on the college recording)
+- "Door ahead. Open the door to continue" now also works **close up** (the door model cannot see a door that fills
+  the picture): a CLOSED door seen ahead in the last 5 s + one flat surface right in front = still that door.
+- Closed vs open: the middle of a CLOSED door is one flat surface at one distance; an OPEN doorway shows the room behind.
+  Walking through an opened door -> no door message.
+- Said once; the same door again within 20 s is only shown on screen (no more "Turn right" while facing a closed door).
+- A person right in front always wins over a door. 0.5x lens: a door counts from 35 % of the picture height (1x: 45 %).
+- Names: "dining table" is said as **"Desk"**, "tv" as **"Screen"** (`SPEAK_NAMES` in config.py).
+- Known limit: a closed **glass** door is see-through, so it is not recognised as closed.
+
+### Recording test data (frame recorder)
+Start **`start_server_record.bat`** instead of `start_server.bat`. Everything works as normal, and every picture the phone
+sends (max 2 per second, clean - no boxes/labels) is saved in `logs\frames\<date_time>\` with `frames.csv`
+(what was said for each picture). Zip that folder and send it for tuning. (`logs\` is not in Git.)
+
+### If the hotspot drops when the laptop is in the bag
+Windows switches WiFi off / sleeps on battery. Once:
+1. Device Manager -> Network adapters -> your Wi-Fi adapter -> Properties -> Power Management -> untick
+   *Allow the computer to turn off this device to save power*.
+2. Control Panel -> Power Options -> Change plan settings -> Change advanced power settings ->
+   Wireless Adapter Settings -> Power Saving Mode -> On battery: **Maximum Performance**; Sleep -> Sleep after -> On battery: **Never**.
+3. Lid close -> On battery: **Do nothing** (Part 8 step 1).
+
 ## Door detection (Part 7)
 "Door ahead. Open the door to continue": said **once**, only for a door in the middle of your path that is close and is what blocks you.
 Needs `models\door.onnx`. Switch it off with `DOOR_DETECTION = False` in `server/config.py`. It runs in the background on its own 2 threads, so walking guidance never waits for it (no stutter every 3rd frame).
@@ -188,3 +264,22 @@ Needs `models\door.onnx`. Switch it off with `DOOR_DETECTION = False` in `server
 - [x] Part 6 — Outdoor route setup (OpenRouteService, saved places, voice destination, map)
 - [x] Part 7 — Turn-by-turn navigation, compass, record a path, map search, door detection
 - [ ] Part 8 — Testing & polish
+
+## Open Day final rules (Part 8 step 9) - what the voice says
+**Indoor and outdoor obstacles** (depth): only when something is within about **1.5 m**, always with a direction:
+"Obstacle ahead. Move slightly to your left/right" · "Narrow gap. Go straight slowly" · "Stop. Chair ahead. Move to your right" ·
+"Wall ahead. Turn to your left" · "Landing. Turn to your right" (a wall soon after steps) · "Stop. Path blocked" (only when nothing is open).
+**"Walking fast. Slow down"** only when the phone's step counter says you walk fast (>2.2 steps/s) and something is within 3 m.
+**Steps** (depth only - the stairs model is OFF, `STAIRS_DETECTION` in config): "Steps ahead. Walk carefully" · "Steps going down ahead. Walk carefully" (under 1 m: "Stop. Steps going down"). A whole flight rising ahead (a steady 19-45 degree slope across the full width, 3 of 4 frames, floor visible) also counts as steps instead of "Path blocked".
+**Doors**: must be found in 2 of the last 3 checks (confidence 0.35+); the door model is off outdoors (speed).
+**Vehicles**: MOVING vehicle in your path within 3 m (half in your path counts) -> "Stop. Moving vehicle in front of you" at once ·
+parked vehicle in your path from 6 m -> "Car ahead, 4 metres. Move to your right"; within 2 m -> "Car in front of you. Move to your left" ·
+vehicles around you, not in your path -> nothing · many vehicles -> "Busy road ..." once a minute.
+**People** (never "Stop"): nearest person in front ~2 m -> "Person coming nearby, 2 metres" (once) · ~1 m -> "Person close. Move to your left/right" · crowds beside you -> nothing.
+Voice a little faster (rate 1.15); route messages always after the obstacle sentence.
+Tests: `python tests\test_openday.py` (the agreed test cases), `python tests\test_awareness.py`, `node tests\test_voice.js`, `node tests\test_navigate.js`.
+
+### Fixes after the night test (30 Oct, 10 pm)
+- Outdoors: no more "New route ... 180 metres ..." loop. The re-route pause (45 s) survives a new route, "off the route" only counts after you have reached the route once (starting inside a campus is fine: "The route starts to your left, 40 metres"), and a re-route just says "New route found."
+- Stairs: once you are on a staircase (steps seen in the last 12 s) the next steps are "Steps ahead. Walk carefully" (calm, no beep), not "Stop. Path blocked" / "Stop. Steps in front of you" swapping. "Landing. Turn to your right" still works.
+- "Busy road" at most once every 2 minutes.

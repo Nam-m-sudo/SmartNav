@@ -6,8 +6,10 @@ glance at the 7 directions in front of you, ask "how far could you walk that
 way before bumping into something?", and then say the simplest useful thing:
 
     nothing close ahead           -> "Keep going"
-    something ahead, space beside -> "Go slightly left" / "Turn right"
+    something ahead, space beside -> "Move slightly to your left" / "Move to your right"
     something very close          -> "Stop" (+ which way is free)
+    (Open Day fix: obstacle dodging says "Move ... right/left", so it is never
+     confused with the route's street turns "In 30 metres, turn left")
     floor drops away (stairs)     -> "Stop. Steps ahead"
 
 A good friend also doesn't change their mind every half second, so:
@@ -34,6 +36,8 @@ CLEAR, INFO, CAUTION, DANGER = 0, 1, 2, 3
 class Planner:
     def __init__(self):
         self.mode = "indoor"
+        self.lens = "normal"
+        self.fast = False               # walking fast (phone step counter) - set by the pipeline
         self.reset()
 
     def reset(self):
@@ -45,18 +49,24 @@ class Planner:
         self.last_change = 0.0
         self.drop_history = []
         self.step_history = []
+        self.flight_history = []
         self.door_seen = False
         self.door_announced = False
         self.last_door_time = -1e9
+        self.last_door_time_seen = -1e9
         self.last_drop_time = 0.0
         self.last_drop_m = None
+        self.last_steps_time = -1e9     # when steps were last seen (a wall soon after = a landing)
 
     # ------------------------------------------------------------------
     def update(self, geo, objects, doors=None):
         if geo is None:
             return None
         geo = self._fuse_objects(geo, objects)
-        g = self._door_check(geo, doors) or self._decide(geo, objects)
+        g = self._door_check(geo, doors, objects) or self._decide(geo, objects)
+        if self.mode == "outdoor" and g["urgency"] >= DANGER and g["command"] not in ("stop_drop", "stop_step_up") \
+                and not self._name_ahead(geo, objects):
+            g["confirm_danger"] = True       # outdoors an unknown "Stop" must be seen twice (one noisy depth frame is not enough)
         return self._stabilise(g)
 
     @staticmethod
@@ -89,133 +99,246 @@ class Planner:
                 geo["path_nearest_xy"] = [round((bx[0] + bx[2]) / 2, 3), round((bx[1] + bx[3]) / 2, 3)]
         return geo
 
-    def _door_check(self, geo, doors):
+    def _door_check(self, geo, doors, objects=None):
         """'Door ahead. Open the door to continue' - ONCE per door, and only when
-        the thing blocking your path really is a closed door right in front of you."""
-        if not doors:
+        the thing blocking your path really is a closed door right in front of you.
+
+        Part 8 step 3 fix 2: the door model cannot see a door that FILLS the
+        picture (no door edges visible), and dark doors are found only now and
+        then. So we also REMEMBER a door seen ahead in the last few seconds:
+        if you are now facing a flat surface right in front of you, it is that door.
+        As soon as the middle of the view opens up (door opened), it clears."""
+        heads = {h["deg"]: h["clear_m"] for h in geo["headings"]}
+        ahead = heads.get(0, config.OBSTACLE_RANGE_M)
+        xy = geo.get("path_nearest_xy")
+        now = time.time()
+        min_h = config.DOOR_MIN_HEIGHT.get(self.lens, 0.45) if isinstance(config.DOOR_MIN_HEIGHT, dict) \
+            else config.DOOR_MIN_HEIGHT
+        # a person / vehicle / animal right in front always wins over a door
+        ahead_obj = self._obj_ahead(geo, objects or [])
+        if ahead_obj is not None and ahead_obj.get("priority", 1) >= 3:   # (spoken names like "bike" aren't COCO names)
             self.door_seen = False
             return None
-        ahead = {h["deg"]: h["clear_m"] for h in geo["headings"]}.get(0, config.OBSTACLE_RANGE_M)
-        xy = geo.get("path_nearest_xy")
+        mid = [heads[k] for k in heads if abs(k) <= 12]      # the middle of the view (3 directions)
+        # a CLOSED door is a flat surface: the middle directions all blocked at about the same distance.
+        # (once it is opened the middle opens up -> no door message, even if the open door leaf is still seen)
+        flat_block = bool(mid) and max(mid) < config.DOOR_NEAR_M and max(mid) - min(mid) < 0.6
         in_path = None
-        for d in doors:
+        for d in doors or []:
             x1, y1, x2, y2 = d["box"]
             centred = x1 < 0.62 and x2 > 0.38                     # covers the middle of the view
-            close = (y2 - y1) >= config.DOOR_MIN_HEIGHT
+            if centred and (y2 - y1) >= min_h * 0.75 and d.get("closed", True):
+                self.last_door_time_seen = now                   # a door ahead (maybe still a few metres away)
+            close = (y2 - y1) >= min_h
             blocking = xy is not None and x1 - 0.05 <= xy[0] <= x2 + 0.05 and y1 - 0.05 <= xy[1] <= y2 + 0.05
-            if centred and close and blocking and ahead < config.DOOR_NEAR_M:
+            if centred and close and blocking and ahead < config.DOOR_NEAR_M and d.get("closed", True):
                 in_path = d
                 break
+        if (in_path is None and now - self.last_door_time_seen < config.DOOR_MEMORY_S and flat_block
+                and geo.get("center_flat", True)):
+            in_path = {"memory": True}                       # too close for the door model: remembered door
         if in_path is None:
             self.door_seen = False
             return None
-        now = time.time()
         if not self.door_seen:                               # a new door episode starts
             self.door_seen = True
             self.door_announced = now - self.last_door_time > config.DOOR_REPEAT_S
             if self.door_announced:
                 self.last_door_time = now
-        if not self.door_announced:
-            return None                                      # door said very recently: normal guidance
-        # keep the door instruction in force while it is in front of you, but say it only once
+        # keep the door instruction in force while it is in front of you, but say it only once.
+        # Same door again within DOOR_REPEAT_S (you stepped back, turned a little): show it but stay
+        # QUIET - before, it switched to "Turn right" while you were facing the closed door.
         g = self._g("door", "Door ahead. Open the door to continue", CAUTION, ahead)
         g["no_repeat"] = True
+        g["quiet"] = not self.door_announced          # always set (True/False) so an older value never sticks
         return g
 
     # ------------------------------------------------------------------
     def _decide(self, geo, objects):
+        """Open Day final (Part 8 step 9) - simple rules:
+          - nothing within STEER distance (about 1.5 m)        -> "Keep going"
+          - obstacle near, space on a side                       -> "<X> ahead. Move slightly to your left/right"
+          - things both sides, slim gap straight on              -> "Narrow gap. Go straight slowly"
+          - very close                                           -> "Stop. <X> ahead. Move to your left/right"
+          - wall ahead, one side more open (landing: steps turn) -> "Wall ahead. Turn to your left" / "Landing. Turn to your right"
+          - truly nothing open                                   -> "Stop. Path blocked"
+          - "Slow down" ONLY when you walk fast (phone step counter) and something is within 3 m
+          - steps: "Steps ahead. Walk carefully" / "Steps going down ahead. Walk carefully"."""
         heads = geo["headings"]
         max_deg = max(abs(h["deg"]) for h in heads)
         by_deg = {h["deg"]: h["clear_m"] for h in heads}
         ahead = by_deg.get(0, config.OBSTACLE_RANGE_M)
         name = self._name_ahead(geo, objects)
         drop = geo.get("drop_nearest_m")
+        now = time.time()
 
-        # 1) drop-off (stairs going down / step / hole) - most dangerous.
-        #    Must be seen in 3 of the last 4 frames (reflections flicker, stairs don't)
-        #    A deep drop (a real flight of stairs) only needs 2 of 4.
+        # 1) steps going DOWN (most dangerous) - seen in 3 of the last 4 frames (2 for a deep flight)
         seen = drop is not None and drop < config.DROP_STOP_M
         self.drop_history = (self.drop_history + [seen])[-4:]
         deep = (geo.get("drop_depth_m") or 0) >= config.DEEP_DROP_M
         need = config.DEEP_DROP_CONFIRM_FRAMES if deep else config.DROP_CONFIRM_FRAMES
         if seen and sum(self.drop_history) >= need:
-            self.last_drop_time = time.time()
+            self.last_drop_time = now
             self.last_drop_m = drop
-            return self._g("stop_drop", "Stop. Steps going down ahead", DANGER, ahead, drop_m=drop)
-        # keep the stairs warning for a moment - the edge often drops out of view
-        if time.time() - self.last_drop_time < config.HAZARD_HOLD_S:
-            return self._g("stop_drop", "Stop. Steps going down ahead", DANGER, ahead, drop_m=self.last_drop_m)
+            self.last_steps_time = now
+        if now - self.last_drop_time < config.HAZARD_HOLD_S:
+            d = self.last_drop_m if self.last_drop_m is not None else 1.0
+            if d < config.DROP_DANGER_M:
+                return self._g("stop_drop", "Stop. Steps going down. Walk carefully", DANGER, ahead, drop_m=d)
+            return self._g("drop_ahead", "Steps going down ahead. Walk carefully", CAUTION, ahead, drop_m=d)
 
-        # 1b) a step (low edge across the whole path). Up close the depth model
-        #     can't reliably tell a step UP from the edge of steps DOWN, so the
-        #     wording is neutral - the safe action (stop, check) is the same.
+        # 1b) steps UP: a low edge across the whole path, or a whole flight rising ahead (slope)
         step = geo.get("step_up_m")
+        self.flight_history = (self.flight_history + [geo.get("stairs_up_m") is not None])[-4:]
+        if geo.get("stairs_up_m") is not None and sum(self.flight_history) >= 3:     # a flight: 3 of the last 4 frames
+            step = geo["stairs_up_m"] if step is None else min(step, geo["stairs_up_m"])
         self.step_history = (self.step_history + [step is not None])[-4:]
         if sum(self.step_history) < config.STEP_CONFIRM_FRAMES.get(self.mode, 1):
-            step = None                                   # not seen steadily enough yet
-        if step is not None and step < config.STEER_DISTANCE_M and not name:   # named thing = not a step
-            if step < config.STOP_DISTANCE_M:
-                return self._g("stop_step_up", "Stop. Step in front of you", DANGER, step)
-            return self._g("step_up", f"Step ahead, {metres(step)}", CAUTION, step)
+            step = None
+        on_steps = now - self.last_steps_time < config.ON_STEPS_S        # already walking up / down a flight
+        if step is not None and step < config.STEP_WARN_M and not name:
+            self.last_steps_time = now
+            if step < config.STOP_DISTANCE_M and not on_steps:
+                return self._g("stop_step_up", "Stop. Steps in front of you. Walk carefully", DANGER, step)
+            # on the flight every next step is "in front of you" - one calm instruction, no beep
+            return self._g("step_up", "Steps ahead. Walk carefully", CAUTION, step)
 
-        # 2) path ahead is free enough -> keep going
-        if ahead >= config.STEER_DISTANCE_M:
+        # 2) walking FAST towards something (phone step counter) -> the only "Slow down"
+        if self.fast and ahead < config.FAST_OBSTACLE_M and ahead >= self._p("STEER_DISTANCE_M"):
+            return self._g("fast_slow", "Walking fast. Slow down", CAUTION, ahead)
+
+        # 3) path ahead is free enough -> keep going
+        if ahead >= self._p("STEER_DISTANCE_M"):
             return self._g("keep_going", "Keep going", CLEAR, ahead)
 
-        # 3) something ahead: find the best other direction
+        what = f"{name} ahead" if name else "Obstacle ahead"
         best = self._best_heading(heads, ahead)
 
-        # 3b) blocked for a normal width, but a slim corridor through the middle
-        #     is open = a NARROW GAP (bed and chair, doorway). Go through slowly.
+        # 4) narrow gap straight through (chair + bed, doorway) - checked before giving up on a side
         if best is None or ahead < config.STOP_DISTANCE_M:
             gap = self._narrow_gap(heads, ahead)
             if gap is not None:
                 if gap["deg"] == 0:
                     return self._g("narrow_straight", "Narrow gap. Go straight slowly", CAUTION, ahead)
                 side = "left" if gap["deg"] < 0 else "right"
-                return self._g(f"narrow_{side}", f"Narrow gap slightly {side}. Go slowly", CAUTION, ahead,
+                return self._g(f"narrow_{side}", f"Narrow gap slightly to your {side}. Go slowly", CAUTION, ahead,
                                heading=gap["deg"])
-        what = f"{name} ahead" if name else "Obstacle ahead"
-        dist_txt = metres(ahead)
 
-        # side remembered from a few seconds ago (gap now out of the camera's view)
-        remembered = None
-        if best is None and self.last_side and time.time() - self.last_side_time < config.SIDE_MEMORY_S:
-            remembered = "left" if self.last_side < 0 else "right"
+        # 5) no clearly better direction: still give the MORE OPEN side (never a bare "Slow down")
+        weak = best is None
+        if best is None:
+            best = self._more_open(heads, ahead)
+        # the side chosen a few seconds ago (the gap is now out of the camera's view) - as in step3_fix2
+        if best is None and self.last_side and now - self.last_side_time < config.SIDE_MEMORY_S:
+            open_l, open_r = self._openness(heads)
+            mine, other = (open_l, open_r) if self.last_side < 0 else (open_r, open_l)
+            if self.mode != "outdoor" or mine >= other - 0.3:
+                d = config.SLIGHT_MAX_DEG if self.last_side > 0 else -config.SLIGHT_MAX_DEG
+                best = {"deg": d, "clear_m": ahead}
+                weak = False
+        outdoor_unknown = self.mode == "outdoor" and not name
 
         if ahead < config.STOP_DISTANCE_M:
-            if best is None and remembered:
-                return self._g(f"stop_turn_{remembered}", f"Stop. {what}. Turn {remembered}", DANGER, ahead,
-                               heading=-max_deg if remembered == "left" else max_deg)
-            if best is None:
-                return self._g("stop", f"Stop. {what}. Path blocked", DANGER, ahead)
-            side = "left" if best["deg"] < 0 else "right"
-            return self._g(f"stop_turn_{side}", f"Stop. {what}. Turn {side}", DANGER, ahead,
-                           heading=best["deg"])
+            if best is not None and weak:
+                # close, and only a little more room on one side = a wall in front (on a landing: the steps turn)
+                side = "left" if best["deg"] < 0 else "right"
+                if now - self.last_steps_time < config.LANDING_MEMORY_S:
+                    return self._g(f"landing_{side}", f"Landing. Turn to your {side}", DANGER, ahead, heading=best["deg"])
+                return self._g(f"wall_{side}", f"Wall ahead. Turn to your {side}", DANGER, ahead, heading=best["deg"])
+            if best is not None:
+                side = "left" if best["deg"] < 0 else "right"
+                return self._g(f"stop_turn_{side}", f"Stop. {what}. Move to your {side}", DANGER, ahead,
+                               heading=best["deg"])
+            turn = self._turn_side(heads)
+            if turn is not None:
+                side = "left" if turn < 0 else "right"
+                if now - self.last_steps_time < config.LANDING_MEMORY_S:
+                    return self._g(f"landing_{side}", f"Landing. Turn to your {side}", DANGER, ahead,
+                                   heading=-max_deg if turn < 0 else max_deg)
+                return self._g(f"wall_{side}", f"Wall ahead. Turn to your {side}", DANGER, ahead,
+                               heading=-max_deg if turn < 0 else max_deg)
+            if outdoor_unknown and ahead >= config.OUTDOOR_BLOCK_STOP_M:
+                return self._quiet(what, ahead)               # outdoors a "blocked" footpath is almost always depth noise
+            if on_steps:
+                # on a staircase the next steps look like a wall to the depth model (tested on your stairs:
+                # "Stop. Path blocked" / "Stop. Steps in front of you" kept swapping) -> it IS the steps
+                return self._g("step_up", "Steps ahead. Walk carefully", CAUTION, ahead)
+            return self._g("stop", "Stop. Path blocked", DANGER, ahead)
 
-        if best is None and remembered:
-            return self._g(f"keep_{remembered}", f"{what}. Keep {remembered}", CAUTION, ahead,
-                           heading=-config.SLIGHT_MAX_DEG if remembered == "left" else config.SLIGHT_MAX_DEG)
         if best is None:
-            return self._g("slow", f"{what}, {dist_txt}. Slow down", CAUTION, ahead)
+            turn = self._turn_side(heads)
+            if turn is not None:
+                side = "left" if turn < 0 else "right"
+                return self._g(f"turn_{side}", f"{what}. Move to your {side}", CAUTION, ahead,
+                               heading=-max_deg if turn < 0 else max_deg)
+            return self._quiet(what, ahead)                   # no direction to give: shown on screen, not spoken
 
         side = "left" if best["deg"] < 0 else "right"
         if abs(best["deg"]) <= config.SLIGHT_MAX_DEG:
-            return self._g(f"slight_{side}", f"{what}. Go slightly {side}", CAUTION, ahead,
+            return self._g(f"slight_{side}", f"{what}. Move slightly to your {side}", CAUTION, ahead,
                            heading=best["deg"])
-        return self._g(f"turn_{side}", f"{what}. Turn {side}", CAUTION, ahead, heading=best["deg"])
+        return self._g(f"turn_{side}", f"{what}. Move to your {side}", CAUTION, ahead, heading=best["deg"])
+
+    def _quiet(self, what, ahead):
+        """Something near but no useful direction: shown on the screen, NOT spoken
+        (she asked: only speak an obstacle together with which way to go)."""
+        g = self._g("obstacle_quiet", f"{what}", INFO, ahead)
+        g["quiet"] = True
+        return g
+
+    def _more_open(self, heads, ahead):
+        """The side direction that reaches furthest past the obstacle (at least
+        MORE_OPEN_BY_M further than straight ahead), preferring small turns and the
+        side used last time. None if no direction is better at all."""
+        best, best_score = None, -1e9
+        for h in heads:
+            if h["deg"] == 0 or h["clear_m"] < ahead + config.MORE_OPEN_BY_M:
+                continue
+            side = -1 if h["deg"] < 0 else 1
+            score = h["clear_m"] - abs(h["deg"]) * config.TURN_PENALTY_PER_DEG
+            if side == self.last_side:
+                score += 0.3
+            if score > best_score:
+                best, best_score = h, score
+        return best
+
+    def _turn_side(self, heads):
+        """Wall ahead: which half (left/right) is more open overall? -1 / +1 / None (equal)."""
+        open_l, open_r = self._openness(heads)
+        if abs(open_l - open_r) < config.TURN_SIDE_MIN_M:
+            return None
+        return -1 if open_l > open_r else 1
+
+    def _p(self, key):
+        """Planner setting for the current mode (outdoor has its own calmer values)."""
+        if self.mode == "outdoor" and key in config.PLANNER_OUTDOOR:
+            return config.PLANNER_OUTDOOR[key]
+        return getattr(config, key)
+
+    @staticmethod
+    def _openness(heads):
+        """Average free distance on the LEFT and on the RIGHT half of the view.
+        (Outdoors: a building on one side, open space on the other -> choose the
+        open side, not just whichever single direction happens to look longest.)"""
+        cap = config.OPENNESS_CAP_M
+        left = [min(h["clear_m"], cap) for h in heads if h["deg"] < 0]
+        right = [min(h["clear_m"], cap) for h in heads if h["deg"] > 0]
+        return (sum(left) / len(left) if left else 0.0, sum(right) / len(right) if right else 0.0)
 
     def _best_heading(self, heads, ahead):
         """Most open direction, preferring small turns and the side used last time."""
-        need = max(ahead + config.BETTER_BY_M, config.MIN_FREE_M)
+        need = max(ahead + self._p("BETTER_BY_M"), config.MIN_FREE_M)
+        open_l, open_r = self._openness(heads)
+        w = self._p("OPENNESS_WEIGHT")
         best, best_score = None, -1e9
         for h in heads:
             if h["deg"] == 0 or h["clear_m"] < need:
                 continue
             side = -1 if h["deg"] < 0 else 1
             score = h["clear_m"] - abs(h["deg"]) * config.TURN_PENALTY_PER_DEG
+            score += w * ((open_l - open_r) if side < 0 else (open_r - open_l))
             if side == self.last_side:
-                score += config.SIDE_STICKINESS_M
+                score += self._p("SIDE_STICKINESS_M")
             if score > best_score:
                 best, best_score = h, score
         return best
@@ -230,16 +353,22 @@ class Planner:
         return min(options, key=lambda h: (abs(h["deg"]), -h["narrow_m"]))
 
     @staticmethod
-    def _name_ahead(geo, objects):
-        """Name of what's blocking the path, if YOLO knows it."""
+    def _obj_ahead(geo, objects):
+        """The YOLO object blocking the path (or None)."""
         xy = geo.get("path_nearest_xy")
         if not xy:
             return None
         for o in objects:
             x1, y1, x2, y2 = o["box"]
             if x1 <= xy[0] <= x2 and y1 <= xy[1] <= y2:
-                return o["label"].capitalize()
+                return o
         return None
+
+    @classmethod
+    def _name_ahead(cls, geo, objects):
+        """Name of what's blocking the path, if YOLO knows it."""
+        o = cls._obj_ahead(geo, objects)
+        return o["label"].capitalize() if o is not None else None
 
     @staticmethod
     def _g(command, say, urgency, ahead, heading=0, drop_m=None):
@@ -258,6 +387,8 @@ class Planner:
                            and self.current["urgency"] < DANGER)
         new_hazard = g["command"] in ("stop_drop", "stop_step_up") and self.current is not None \
             and self.current["command"] != g["command"]
+        if entering_danger and g.get("confirm_danger"):
+            entering_danger = False          # handled below like any other change (needs confirming)
         if self.current is None or entering_danger or new_hazard:
             self._accept(g, now)
             changed = True
@@ -271,7 +402,9 @@ class Planner:
                 self.pending_count += 1
             else:
                 self.pending, self.pending_count = g, 1
-            need = config.CONFIRM_FRAMES
+            need = self._p("CONFIRM_FRAMES")
+            if g.get("confirm_danger"):
+                need = 2
             if self._opposite_side(g):
                 need += 1                      # switching left<->right needs extra proof
             if self.pending_count >= need:

@@ -56,6 +56,10 @@ MAX_UPLOAD_BYTES = 2 * 1024 * 1024  # reject anything bigger than 2 MB
 SAVE_SESSION_LOG = True           # write logs/session_*.csv (latency numbers for the report)
 STATS_WINDOW = 60                 # how many recent frames the live averages use
 
+# Frame recorder (test data, Part 8 step 3): keep the pictures the phone sends
+SAVE_FRAMES = os.environ.get("SMARTNAV_SAVE_FRAMES", "0") == "1"
+SAVE_FRAMES_PER_S = 2             # at most 2 pictures per second (~30 KB each)
+
 # ---------------------------------------------------------------------------
 # Part 2 - Object detection (YOLOv8s by default, ONNX)
 # ---------------------------------------------------------------------------
@@ -184,6 +188,7 @@ FLOOR_MIN_INLIER_FRACTION = 0.15   # narrow corridors show only a strip of floor
 FLOOR_MIN_POINTS = 60
 FLOOR_RANSAC_ITERS = 80
 FLOOR_SMOOTHING = 0.3
+FLOOR_SMOOTHING_OUTDOOR = 0.15   # Open Day fix 2: steadier floor on rough outdoor ground (false obstacles 4/14 -> 1/14 frames in the rough-road test)
 
 # What counts as an obstacle
 OBSTACLE_MIN_HEIGHT_M = 0.12  # sticks up at least 12 cm from the floor (a bottle, a step)
@@ -191,6 +196,14 @@ OBSTACLE_MAX_HEIGHT_M = 2.0   # ignore the ceiling, fans, things above your head
 OBSTACLE_RANGE_M = 6.0        # ignore anything further than this
 PATH_HALF_WIDTH_M = 0.30      # your walking corridor = 60 cm wide (shoulders + margin)
 MIN_OBSTACLE_POINTS = 6       # ignore tiny specks of noise
+# OUTDOOR (Open Day fix, Part 8 step 4): on a muddy / broken road the ruts, mud
+# ridges and puddles stick up 12-25 cm and were reported as "Obstacle ahead,
+# 1.8 metres. Slow down" again and again with nothing really there. Outdoors an
+# unknown (unnamed) obstacle must be at least knee-high; kerbs and real steps
+# are still caught separately by the step check (which keeps the 12-15 cm rule),
+# and people / vehicles are caught by YOLO whatever their height.
+OBSTACLE_MIN_HEIGHT_OUTDOOR_M = 0.30
+MIN_OBSTACLE_POINTS_OUTDOOR = 15    # and a bigger patch than a speck of depth noise
 
 # Drop-offs (stairs down, steps, holes): surface this far BELOW the floor
 DROP_MIN_DEPTH_M = 0.25       # (0.15 gave false alarms from shiny-tile reflections)
@@ -211,6 +224,18 @@ STEP_MAX_HEIGHT_M = 0.35       # nearest thing ahead lower than this + full widt
 # a rug) is not a real obstacle -> ignored
 FLAT_OBJECT_FLOOR_FRACTION = 0.75
 
+# OUTDOOR ground following (Part 8 step 3): outdoor ground is not one flat
+# plane (ramps, driveway slopes, road camber, the depth model bending far ground
+# up). The ground height is followed outwards in 25 cm steps; only SHARP rises
+# above the ground right there count as obstacles / steps.
+GROUND_FOLLOW_OUTDOOR = True
+GROUND_BIN_M = 0.25           # follow the ground in 25 cm steps
+GROUND_MAX_SLOPE_DEG = 12     # ramps up to ~12 deg are "ground" (wheelchair ramps ~5 deg, steep driveways ~10-12 deg)
+GROUND_NOISE_M = 0.04         # + depth noise allowed per step
+GROUND_LANE_HALF_M = 1.5      # ground measured in a 3 m wide lane in front of you
+GROUND_MIN_POINTS = 8         # enough ground points in a step to trust it
+GROUND_START_M = 0.8          # closer than this the fitted floor is used as it is
+
 # Walking directions the planner considers (degrees, - = left, + = right).
 # A portrait phone camera only sees about +-19 deg, so we stay inside that.
 HEADINGS_DEG = [-18, -12, -6, 0, 6, 12, 18]            # phone held upright: sees only about +-19 deg
@@ -222,13 +247,22 @@ DEPTH_VIEW_MAX_M = 6.0
 # ---------------------------------------------------------------------------
 # Part 4 - Free-space planner ("keep going / slightly left / turn right / stop")
 # ---------------------------------------------------------------------------
-STEER_DISTANCE_M = 2.5      # obstacle in your path closer than this -> start steering
+STEER_DISTANCE_M = 1.5      # Open Day final: obstacle in your path closer than this -> steer (was 2.5: talked too early)
                             # (decide early: when close, the narrow camera can't see the gaps)
 STOP_DISTANCE_M = 0.9       # closer than this -> "Stop"
 DROP_STOP_M = 2.0           # stairs / drop-off closer than this -> "Stop. Steps ahead"
                             # (the first step down is hidden from above, so it is seen ~0.5 m late)
 MIN_FREE_M = 1.2            # a direction must be free at least this far to suggest it
 BETTER_BY_M = 0.5           # ...and reach at least this far past the obstacle ahead
+MORE_OPEN_BY_M = 0.15       # no clearly better side: still suggest a side reaching 0.3 m further (never a bare "Slow down")
+TURN_SIDE_MIN_M = 0.15      # wall ahead: one half of the view this much more open -> "Wall ahead. Turn to your left"
+ON_STEPS_S = 12             # steps seen in the last 12 s = you are on a staircase (calm, no repeated Stop)
+LANDING_MEMORY_S = 10       # wall within 10 s after steps = a landing -> "Landing. Turn to your right"
+STEP_WARN_M = 2.0           # "Steps ahead. Walk carefully" from this far
+OUTDOOR_BLOCK_STOP_M = 0.6  # outdoors "Stop. Path blocked" (no name, no direction) only this close
+DROP_DANGER_M = 1.0         # steps going down closer than this -> "Stop. Steps going down"
+FAST_STEPS_PER_S = 2.2      # phone step counter: faster than this = walking fast ...
+FAST_OBSTACLE_M = 3.0       # ... with something within 3 m -> "Walking fast. Slow down"
 SLIGHT_MAX_DEG = 12         # up to 12 deg = "slightly left/right", beyond = "turn"
 TURN_PENALTY_PER_DEG = 0.03 # prefer small turns (1 deg costs 3 cm of free space)
 SIDE_STICKINESS_M = 0.8     # keep the same side unless the other is clearly better
@@ -238,6 +272,19 @@ SIDE_MEMORY_S = 4.0
 # corridor is blocked but a slim corridor straight through is clear, say
 # "Narrow gap, go straight slowly" instead of "Stop".
 NARROW_HALF_WIDTH_M = 0.17
+# Choose the side with more OPEN SPACE overall (average free distance of all
+# directions on that side, each counted up to OPENNESS_CAP_M)
+OPENNESS_CAP_M = 5.0
+OPENNESS_WEIGHT = 0.0       # indoor: unchanged (works well)
+# OUTDOOR planner (Part 8 step 3): calmer - steer only when clearly needed,
+# pick the open side, don't stick to a side that is now closed
+PLANNER_OUTDOOR = {
+    "STEER_DISTANCE_M": 1.5,    # Open Day final: unknown obstacles only when near (3.5 gave false "Obstacle ahead, 3 metres")
+    "BETTER_BY_M": 1.0,         # a side must reach 1 m further than straight ahead
+    "SIDE_STICKINESS_M": 0.3,   # (indoor 0.8) don't keep pulling towards the building side
+    "OPENNESS_WEIGHT": 0.6,     # prefer the side with more open space
+    "CONFIRM_FRAMES": 3,        # a new (non-danger) instruction must repeat 3 times
+}
 NARROW_MIN_CLEAR_M = 1.5         # remember "go left/right" this long once the gap is out of view
 
 # ---------------------------------------------------------------------------
@@ -292,18 +339,24 @@ PATH_TURN_DEG = 35            # direction change that counts as a turn on a reco
 PATH_MAX_ACC_M = 25           # GPS points worse than +-25 m are not recorded (too fuzzy)
 PATH_GOOD_ACC_M = 10          # recording quality: median GPS accuracy <= 10 m = good
 PATH_OK_ACC_M = 20            #                                         <= 20 m = ok, worse = weak
-PATH_SIMPLIFY_M = 4           # ignore wiggles smaller than this (GPS wobble) when finding turns
+PATH_SIMPLIFY_M = 6           # ignore wiggles smaller than this (GPS wobble) when finding turns
 
 # Door detection ("Door ahead. Open the door to continue")
 DOOR_DETECTION = True         # set False to switch it off completely
 DOOR_MODEL = MODELS_DIR / "door.onnx"   # YOLO-World / YOLOE exported with the class "door"
-DOOR_CONF = 0.30              # minimum confidence for a door
+DOOR_CONF = 0.35              # minimum confidence for a door (was 0.27: false "Door ahead")
+DOOR_CONFIRM = 2              # a door must be found in 2 ...
+DOOR_CONFIRM_OF = 3           # ... of the last 3 door checks
 DOOR_EVERY_N_FRAMES = 3       # run the door model on every 3rd frame (saves time)
 DOOR_NEAR_M = 2.5             # only doors closer than this matter
-DOOR_MIN_HEIGHT = 0.45        # door box must fill this much of the picture height (it's close)
+DOOR_MIN_HEIGHT = {"normal": 0.45, "wide": 0.35}   # door box must fill this much of the picture height (close); 0.5x lens makes things look smaller
+DOOR_MEMORY_S = 5.0           # a door seen ahead is remembered this long (close up the model cannot see it)
 DOOR_FROM_FRIDGE = True       # YOLO calls wooden doors 'refrigerator' - rename it when the door model sees a door there
 DOOR_THREADS = 2              # door model runs in the BACKGROUND with its own threads (no stutter)
 DOOR_REPEAT_S = 20            # don't repeat the door message for the same door within 20 s
+
+# Names spoken / shown for some COCO classes (classroom desks look like "dining table" to YOLO)
+SPEAK_NAMES = {"dining table": "desk", "tv": "screen", "motorcycle": "bike", "bicycle": "cycle"}   # bike/cycle: how people here say it
 
 # Safety net from YOLO itself (Part 7 fix): people/vehicles in your path block it
 # even when the depth model misjudges them (it underestimates things very close
@@ -314,3 +367,82 @@ SIZE_HEIGHTS_M = {"person": 1.6, "car": 1.5, "bus": 3.0, "truck": 3.0, "motorcyc
 SIZE_WIDTHS_M = {"person": 0.5}
 CUT_BOTH_ENDS_M = 0.7        # box cut off at top AND bottom = right in front of you
 OBJECT_BLOCK_MARGIN_DEG = 6  # an object also blocks directions this close to its edges
+
+# ---------------------------------------------------------------------------
+# Part 8 step 5 (Open Day) - Awareness: vehicles, people nearby, busy road, stairs
+# (server/awareness.py). The planner only looks at your straight walking line;
+# these rules also watch the sides and things that MOVE.
+# ---------------------------------------------------------------------------
+MOTION_WINDOW_S = 1.5         # how far back we look to see if something moves
+# Vehicles (car, bike, bus, truck, cycle)
+VEHICLE_WARN_M = 8.0          # vehicles closer than this are watched
+VEHICLE_STOP_M = 3.0          # a MOVING vehicle in your path closer than this -> "Stop. Moving vehicle in front of you"
+VEHICLE_FRONT_DEG = 5         # "in your path" = its box reaches within 5 deg of straight ahead
+VEHICLE_AHEAD_DEG = 22        # centre within 22 deg (but not in your path) = "ahead on your left/right"
+VEHICLE_SIDE_M = 2.5          # a vehicle this close on a side -> "Vehicle close on your right"
+VEHICLE_CROSS_DEG_S = 12      # sideways movement faster than this (deg/s, camera turning removed) = crossing
+VEHICLE_APPROACH_M_S = 2.5    # getting closer faster than this = coming towards you (walking alone is ~1.2 m/s; size distance is noisy)
+# Early steering (Open Day fix 2): a vehicle / person standing in your path is steered
+# around from this far away ("Truck ahead, 5 metres. Move slightly to your left") -
+# only MOVING vehicles get "Stop"
+STEER_VEHICLE_M = 6.0
+STEER_PERSON_M = 4.5
+NARROW_OBJ_M = 4.0            # things on BOTH sides closer than this ...
+NARROW_GAP_DEG = 20           # ... leaving a gap narrower than +-20 deg -> "Narrow gap. Go straight slowly"
+# People
+PERSON_NEAR_M = 1.3           # a person this close (any side) -> "Person nearby. Walk slowly"
+OWN_FEET_TOP = 0.55           # a 'person' box starting below 55% of the picture height and touching the bottom = your own feet
+PERSON_MAX_DEG = 30           # people passing further to the side than this are ignored (crowded streets)
+PERSON_APPROACH_M = 3.0       # a person within 3 m ...
+PERSON_APPROACH_M_S = 1.6     # ... coming closer faster than this -> "Person coming towards you"
+# Busy road (outdoor): many vehicles around = main road
+BUSY_WINDOW_S = 20            # count different vehicles seen in the last 20 s
+BUSY_DISTINCT = 6             # 6+ different vehicles in that time = busy road
+BUSY_VISIBLE = 3              # or 3+ vehicles in view at once (for 3 frames)
+BUSY_MAX_DIST_M = 15
+BUSY_REPEAT_S = 120           # say "Busy road" at most once every 2 minutes
+# Stairs (open-vocabulary YOLOE model with the prompt "stairs", like the door model)
+STAIRS_DETECTION = False      # Open Day final: off (steps are found from depth). True + models/stairs.onnx = stairs model + up/down question
+STAIRS_MODEL = MODELS_DIR / "stairs.onnx"
+STAIRS_CONF = 0.20            # tested on your staircase video: real stairs 0.26-0.53
+STAIRS_EVERY_N_FRAMES = 3     # runs in the background, between the door model runs
+STAIRS_THREADS = 2
+STAIRS_MIN_AREA = 0.04        # box must cover 4% of the picture (far-away stairs don't matter yet)
+STAIRS_CONFIRM = 2            # seen in 2 ...
+STAIRS_SURE_CONF = 0.40       # ... or once with this much confidence (asks earlier, from further away)
+STAIRS_CONFIRM_OF = 4         # ... of the last 4 runs
+STAIRS_AHEAD_DEG = 12         # stairs centre within 12 deg = "ahead"
+STAIRS_NEAR_M = 1.6           # closer than this (or box touching the bottom) = "start here"
+STAIRS_EPISODE_END_S = 15     # stairs not seen for 15 s = that staircase is finished
+STAIRS_OFF_CLEAR_FRAMES = 3   # planner sees a clear flat path 3 frames running -> "Flat floor now. You are off the stairs"
+STAIRS_REENTER_S = 4          # ...and "on the stairs" can't switch straight back on for 4 s
+STAIRS_NAME_S = 3             # the obstacle in your path is inside a stairs box seen in the last 3 s -> called "Stairs"
+STAIRS_ON_HOLD_S = 6          # "on the stairs" mode survives the stairs being out of view this long (landing)
+ALERT_HOLD_S = 2.0             # an awareness warning stays at least this long (no flicker)
+STAIRS_DIR_M = 0.20           # depth says the stairs surface is 20 cm+ above / below the floor -> up / down
+
+# Part 8 step 8 - walls beside you (stairs, corridors) and where people are
+WALL_MIN_H_M = 1.0            # a wall = something 1 m+ above the floor ...
+WALL_FWD_M = 0.8              # ... within 0.8 m ahead of you ...
+WALL_MIN_SIDE_M = 0.2         # ... and 0.2-1.5 m to the side
+WALL_MAX_SIDE_M = 1.5
+WALL_CONFIRM = 3              # wall seen in 3 of the last 4 frames before it is mentioned
+WALL_CLOSE_M = 0.5            # a wall closer than this on one side -> "Wall on your left. Keep to your right"
+PERSON_NEAR_STAIRS_M = 2.0    # on the stairs people are warned about from further away (no room to dodge)
+PERSON_SIDE_DEG = 8           # person's centre further than 8 deg from straight ahead = "on your left/right"
+
+# Open Day final (Part 8 step 9) - vehicles and people
+PATH_CORRIDOR_HALF_M = 0.45   # your walking line is ~90 cm wide; a vehicle box reaching into it = "in your path" (half counts)
+VEHICLE_COMING_M = 6.0        # a vehicle coming at you in your path closer than this -> "Vehicle coming towards you. Move ..."
+VEHICLE_AWAY_M_S = 1.0        # a vehicle getting FURTHER away faster than this is not steered around
+VEHICLE_CLOSE_M = 2.0         # a PARKED vehicle in your path closer than this -> "Car in front of you. Move to your left/right"
+PERSON_FRONT_DEG = 20         # people further to the side than this (and not in your path) are not mentioned
+PERSON_NOTE_M = 2.5           # nearest person in front within 2.5 m -> "Person coming nearby, 2 metres" (once)
+PERSON_NOTE_MIN_M = 1.5       # (between 1.2 and 1.5 m nothing new is said - the 'close' message follows)
+PERSON_CLOSE_M = 1.2          # ... within 1.2 m -> "Person close. Move to your left/right"
+
+# A flight of stairs going up, from depth alone (no stairs model): the lowest surface ahead
+# rises like a slope of ~17-45 degrees -> "Steps ahead. Walk carefully" (not "Path blocked")
+STAIRS_SLOPE_RANGE_M = 3.0
+STAIRS_SLOPE_MIN = 0.35       # rise per metre (~19 deg); ramps and flat floor are below this
+STAIRS_SLOPE_MAX = 1.0        # 45 deg; a wall is far steeper / not a straight slope

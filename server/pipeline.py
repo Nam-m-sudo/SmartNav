@@ -19,7 +19,8 @@ import numpy as np
 import config
 import geometry
 from depth import DepthEstimator, colorize, object_distance
-from detection import DoorDetector, YoloDetector
+from awareness import Awareness
+from detection import DoorDetector, StairsDetector, YoloDetector
 from planner import Planner
 from tracker import Tracker, direction_of
 
@@ -28,6 +29,7 @@ _detector = YoloDetector()
 _tracker = Tracker()
 _floor = geometry.FloorTracker(config.DEPTH_MODE)
 _planner = Planner()
+_aware = Awareness()            # Part 8 step 5: vehicles, people nearby, busy road, stairs
 _depth_models = {}
 _mode = config.DEPTH_MODE
 _planner.mode = _mode
@@ -61,7 +63,33 @@ elif config.DOOR_DETECTION:
     print("[pipeline] door detection: no models/door.onnx - skipped (see models/README.md)")
 _door_state = {"n": 0, "doors": [], "age": 99, "job": None}
 _door_pool = ThreadPoolExecutor(max_workers=1) if _door is not None else None
+
+# Part 8 step 5: stairs detector (optional - only if switched on AND models/stairs.onnx exists)
+_stairs = None
+if config.STAIRS_DETECTION and config.STAIRS_MODEL.exists():
+    print("[pipeline] loading stairs detector...")
+    _stairs = StairsDetector(config.STAIRS_MODEL, threads=config.STAIRS_THREADS)
+elif config.STAIRS_DETECTION:
+    print("[pipeline] stairs detection: no models/stairs.onnx - skipped (see models/README.md)")
+_stairs_state = {"n": 0, "job": None}
+_stairs_pool = ThreadPoolExecutor(max_workers=1) if _stairs is not None else None
 print("[pipeline] ready")
+
+
+_cadence = {"sps": 0.0}
+
+
+def set_cadence(steps_per_s):
+    """Walking speed from the phone's step counter (steps per second)."""
+    try:
+        _cadence["sps"] = float(steps_per_s or 0)
+    except ValueError:
+        _cadence["sps"] = 0.0
+
+
+def set_stairs_choice(choice):
+    """The user's answer to 'Do you want to go up or down?' (phone -> /api/stairs)."""
+    return _aware.set_stairs_choice(choice)
 
 
 def _model_mode(mode):
@@ -105,8 +133,10 @@ def process(frame, want_display=True, lens=None):
         _tracker.reset()
         _floor.reset()
         _planner.reset()
+        _aware.reset()
+        _stairs_state.update(n=0, job=None)
         _distances.clear()
-        _door_state.update(n=0, doors=[], age=99, job=None)
+        _door_state.update(n=0, doors=[], age=99, job=None, hist=[])
     _last_frame_time = now
 
     # --- run YOLO and depth (at the same time if enabled) -------------------
@@ -142,6 +172,8 @@ def process(frame, want_display=True, lens=None):
         box = [x1 / w, y1 / h, x2 / w, y2 / h]
         if geo is not None and _is_flat(geo, box):
             continue                           # shadow / reflection / rug - lies flat on the floor
+        if t.label == "person" and box[1] > config.OWN_FEET_TOP and box[3] > 0.95:
+            continue                           # only legs at the bottom of the picture = your OWN feet (phone tilted down)
         cx = (box[0] + box[2]) / 2
         dist = None
         if depth is not None:
@@ -157,13 +189,19 @@ def process(frame, want_display=True, lens=None):
         eff = dist
         if size_d is not None:
             eff = size_d if eff is None else min(eff, size_d)
+        # outdoors: where the object TOUCHES the ground + phone height = distance
+        # (plain geometry; steadier than the depth model on a phone outdoors)
+        contact_d = _contact_distance(box, w, h, geo) if _mode == "outdoor" else None
+        if contact_d is not None and config.NAV_CLASSES.get(t.label, 1) >= 2:
+            eff = contact_d if eff is None else min(eff, contact_d)
         a_l, a_r = _box_angles(box, w, h)
         objects.append({
             "size_m": round(size_d, 2) if size_d is not None else None,
             "dist_eff": round(eff, 2) if eff is not None else None,
             "angle_l": round(a_l, 1), "angle_r": round(a_r, 1),
             "id": t.id,
-            "label": t.label,
+            "cls": t.label,                     # COCO name (label may be a spoken name like "bike")
+            "label": config.SPEAK_NAMES.get(t.label, t.label),
             "conf": round(t.conf, 2),
             "priority": config.NAV_CLASSES.get(t.label, 1),
             "box": [round(v, 4) for v in box],
@@ -199,7 +237,7 @@ def process(frame, want_display=True, lens=None):
 
     # --- doors (every Nth frame; remembered in between) ---------------------
     doors = []
-    if _door is not None:
+    if _door is not None and _mode != "outdoor":         # Open Day final: outdoors the door model only costs speed
         # The door model runs in the BACKGROUND: start it every Nth frame, use
         # its answer when ready. The walking guidance never waits for it.
         _door_state["n"] += 1
@@ -213,6 +251,7 @@ def process(frame, want_display=True, lens=None):
                                                  round(d["box"][2] / jw, 4), round(d["box"][3] / jh, 4)]}
                                         for d in dets]
                 _door_state["age"] = 0
+                _door_state["hist"] = (_door_state.get("hist", []) + [bool(dets)])[-config.DOOR_CONFIRM_OF:]
             except Exception as e:                          # never let doors break guidance
                 print("[pipeline] door detector error:", e)
             _door_state["job"] = job = None
@@ -220,11 +259,25 @@ def process(frame, want_display=True, lens=None):
             job = _door_pool.submit(_door.detect, frame.copy())
             job.frame_size = (h, w)
             _door_state["job"] = job
-        if _door_state["age"] <= config.DOOR_EVERY_N_FRAMES + 2:
+        # a door must be found in 2 of the last 3 door checks (false "Door ahead" fix)
+        if _door_state["age"] <= config.DOOR_EVERY_N_FRAMES + 2 and \
+                sum(_door_state.get("hist", [])) >= config.DOOR_CONFIRM:
             doors = list(_door_state["doors"])
     doors = _doors_from_yolo(objects, doors, path)
 
+    # closed or open? A CLOSED door is one flat surface at one distance; an OPEN
+    # doorway shows the room / corridor behind it (far away) in its middle.
+    if depth is not None and geo is not None:
+        for d in doors:
+            d["closed"] = _flat_near(depth, d["box"], 0.5)
+        geo["center_flat"] = _flat_near(depth, [0.3, 0.15, 0.7, 0.85], 0.7)
+    _planner.lens = lens or "normal"
+    _planner.fast = _cadence["sps"] >= config.FAST_STEPS_PER_S
     guidance = _planner.update(geo, objects, doors)
+
+    # --- Part 8 step 5: stairs (background, like doors) + awareness -------------
+    stairs_run = _stairs_step(frame, depth, geo, w, h, timing) if _stairs is not None else None
+    guidance, notice = _aware.update(objects, geo, guidance, _mode, stairs_run, now)
     display = draw(frame, objects, depth, geo, timing, guidance, doors) if want_display else None
     result = {
         "width": w,
@@ -239,8 +292,72 @@ def process(frame, want_display=True, lens=None):
         "floor": {k: geo[k] for k in ("floor_found", "camera_height_m", "camera_pitch_deg", "scale")} if geo else None,
         "timing": {k: round(v, 1) for k, v in timing.items()},
         "guidance": guidance,
+        "notice": notice,                       # one-off sentence ("Busy road...", "Stairs ... up or down?")
+        "stairs": _aware.stairs_state(),
     }
     return result, display
+
+
+def _stairs_step(frame, depth, geo, w, h, timing):
+    """Start the stairs model every Nth frame (between door runs); when an answer
+    is ready return the list of stairs found (best first), else None."""
+    st = _stairs_state
+    st["n"] += 1
+    out = None
+    job = st["job"]
+    if job is not None and job.done():
+        try:
+            dets, timing["stairs_ms"] = job.result()
+            jh, jw = job.frame_size
+            out = []
+            for d in dets:
+                b = [d["box"][0] / jw, d["box"][1] / jh, d["box"][2] / jw, d["box"][3] / jh]
+                area = (b[2] - b[0]) * (b[3] - b[1])
+                if area < config.STAIRS_MIN_AREA:
+                    continue
+                out.append(_stairs_info(b, d["conf"], area, depth, geo, w, h))
+            out.sort(key=lambda s: -s["score"])
+        except Exception as e:                          # never let stairs break guidance
+            print("[pipeline] stairs detector error:", e)
+            out = None
+        st["job"] = job = None
+    if job is None and st["n"] % config.STAIRS_EVERY_N_FRAMES == 1:
+        job = _stairs_pool.submit(_stairs.detect, frame.copy())
+        job.frame_size = (h, w)
+        st["job"] = job
+    return out
+
+
+def _stairs_info(box, conf, area, depth, geo, w, h):
+    """Where the stairs are (direction, distance) and - if depth can tell - up or down."""
+    a_l, a_r = _box_angles(box, w, h)
+    deg = (a_l + a_r) / 2
+    dist = None
+    if depth is not None:
+        lower = [box[0], box[1] + 0.6 * (box[3] - box[1]), box[2], box[3]]    # nearest steps = bottom of the box
+        dist = object_distance(depth, lower)
+    contact = _contact_distance(box, w, h, geo)
+    if contact is not None:
+        dist = contact if dist is None else min(dist, contact)
+    near = box[3] >= 0.97 or (dist is not None and dist <= config.STAIRS_NEAR_M)
+    direction = None
+    if geo is not None and geo.get("height_grid") is not None:
+        hg = geo["height_grid"]
+        gh, gw = hg.shape
+        r = hg[int(box[1] * gh):max(int(box[3] * gh), int(box[1] * gh) + 1),
+               int(box[0] * gw):max(int(box[2] * gw), int(box[0] * gw) + 1)]
+        r = r[np.isfinite(r)]
+        if r.size >= 20:
+            # steps going DOWN lie below the floor (a railing can stick up, but nothing
+            # of a downward flight lies above); steps going UP rise above it
+            if np.percentile(r, 25) < -config.STAIRS_DIR_M:
+                direction = "down"
+            elif np.percentile(r, 50) > config.STAIRS_DIR_M:
+                direction = "up"
+    return {"box": [round(v, 3) for v in box], "conf": round(conf, 2), "deg": round(deg, 1),
+            "side": "ahead" if abs(deg) <= config.STAIRS_AHEAD_DEG else ("on your left" if deg < 0 else "on your right"),
+            "dist_m": round(dist, 1) if dist is not None else None, "near": bool(near), "dir": direction,
+            "score": conf * (area ** 0.5)}
 
 
 def _focal(w, h):
@@ -261,6 +378,34 @@ def _size_distance(label, box, w, h):
     if box[1] < 0.02 and box[3] > 0.98:              # cut off at top AND bottom: right in front of you
         d = min(d, config.CUT_BOTH_ENDS_M)
     return d
+
+
+def _flat_near(depth, box, need):
+    """True if the middle half of `box` (normalised) is ONE surface closer than
+    DOOR_NEAR_M: at least `need` of its pixels lie within ~0.35 m of their median."""
+    dh, dw = depth.shape
+    x1, y1, x2, y2 = box
+    cx, cy, hw, hh = (x1 + x2) / 2, (y1 + y2) / 2, (x2 - x1) / 4, (y2 - y1) / 4
+    r = depth[max(0, int((cy - hh) * dh)):max(1, int((cy + hh) * dh)),
+              max(0, int((cx - hw) * dw)):max(1, int((cx + hw) * dw))]
+    if r.size < 20:
+        return False
+    med = float(np.median(r))
+    tol = max(0.35, 0.15 * med)
+    return med < config.DOOR_NEAR_M and float(np.mean(np.abs(r - med) < tol)) >= need
+
+
+def _contact_distance(box, w, h, geo):
+    """Distance along the ground to where the box's bottom edge touches it.
+    Needs the floor (for phone height and tilt) and a box whose bottom is
+    visible (not cut off by the picture edge)."""
+    if geo is None or not geo.get("floor_found") or box[3] > 0.97:
+        return None
+    f = _focal(w, h)
+    below = math.radians(geo["camera_pitch_deg"]) + math.atan((box[3] - 0.5) * h / f)
+    if below < math.radians(3):                       # at / above the horizon: can't tell
+        return None
+    return geo["camera_height_m"] / math.tan(below)
 
 
 def _box_angles(box, w, h):

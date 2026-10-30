@@ -4,7 +4,7 @@
  * Analogy: a good guide walking beside you does NOT read out every thought.
  *   - Danger ("Stop") is shouted at once, cutting off anything else, and
  *     repeated while it lasts.
- *   - A change of plan ("Turn left") is said once, then repeated now and then
+ *   - A change of plan ("Move to your left") is said once, then repeated now and then
  *     while it still applies, or sooner if the obstacle gets clearly closer.
  *   - When the way is clear again they say "Keep going" once, then stay quiet
  *     (a short reassurance every so often, so you know they are still there).
@@ -24,13 +24,15 @@ const CLEAR = 0, INFO = 1, CAUTION = 2, DANGER = 3;
 
 const VOICE_DEFAULTS = {
   enabled: true,
-  rate: 1.05,              // 0.9 slow, 1.05 normal, 1.3 fast
-  detail: "full",          // "full" = "Chair ahead. Turn left"   "short" = "Turn left"
+  rate: 1.15,              // Open Day final: a bit faster (was 1.05). 0.9 slow, 1.3 fast
+  detail: "full",          // "full" = "Chair ahead. Move to your left"   "short" = "Move to your left"
   reassureS: 15,           // say "Keep going" every N s while clear (0 = never)
   beeps: true,             // beep before danger messages
   repeatS: { 3: 4, 2: 6, 1: 8 },     // silence (after speech ENDS) before repeating, per urgency
   longStopS: 15,           // a Stop that lasts longer than this ...
   longStopRepeatS: 8,      // ... is repeated only every 8 s (the user has already stopped)
+  longCautionS: 12,        // Open Day fix: a warning that stays the same longer than this ...
+  longCautionRepeatS: 12,  // ... is repeated only every 12 s (was every ~7 s: "Slow down ... Slow down ...")
   closerByM: 0.6,          // obstacle this much closer than last said -> say again sooner
   minGapS: 1.8,            // never repeat the same command faster than this
 };
@@ -62,6 +64,11 @@ class Announcer {
   /** Called for every new guidance result. now = seconds. Returns text spoken or null. */
   onGuidance(g, now) {
     if (!g || !this.opts.enabled) return null;
+    if (g.quiet) {                          // shown on screen only (e.g. the same door again a few seconds later)
+      this.lastCmd = g.command;
+      this.lastUrg = g.urgency;
+      return null;
+    }
     const changed = g.command !== this.lastCmd;
     const prevUrg = this.lastUrg;
     if (changed) this.cmdSince = now;
@@ -81,6 +88,7 @@ class Announcer {
       const quiet = now - Math.max(this.endedAt, this.spokenAt);   // silence so far
       let gap = this.opts.repeatS[g.urgency] || 6;
       if (g.urgency === DANGER && now - this.cmdSince > this.opts.longStopS) gap = this.opts.longStopRepeatS;
+      if (g.urgency === CAUTION && now - this.cmdSince > this.opts.longCautionS) gap = this.opts.longCautionRepeatS;
       if (g.no_repeat) {
         say = false;                        // e.g. "Door ahead. Open the door" - said once only
       } else if (g.urgency === CLEAR) {
@@ -107,7 +115,7 @@ class Announcer {
     return text;
   }
 
-  /** Repeats drop the "<thing> ahead" part: "Stop. Chair ahead. Turn left" -> "Stop. Turn left". */
+  /** Repeats drop the "<thing> ahead" part: "Stop. Chair ahead. Move to your left" -> "Stop. Move to your left". */
   shortWording(g) {
     return g.say.split(". ")
       .filter((p, i, all) => !(all.length > 1 && /\bahead\b/i.test(p) && !/^(narrow|steps|stop)/i.test(p)))
@@ -118,7 +126,7 @@ class Announcer {
   wording(g) {
     let text = g.say;
     if (this.opts.detail === "short" && g.urgency < DANGER) {
-      // "Chair ahead. Turn left" -> "Turn left";  "Obstacle ahead, 1.5 metres. Slow down" -> "Slow down"
+      // "Chair ahead. Move to your left" -> "Move to your left";  "Obstacle ahead, 1.5 metres. Slow down" -> "Slow down"
       const parts = text.split(". ");
       if (parts.length > 1 && /\bahead\b/i.test(parts[0]) && !/^(narrow|steps)/i.test(parts[0])) {
         text = parts.slice(1).join(". ");
@@ -170,6 +178,7 @@ class Speaker {
     this.onIdle = null;       // called when the voice finishes and nothing is waiting
     this.current = null;      // {text, urgency, started}
     this.queued = null;       // newest waiting message
+    this.idleSince = 0;       // when the voice last went quiet (ms) - route messages wait for this
     this.voice = null;
     this.audio = null;
     this.ok = typeof window !== "undefined" && "speechSynthesis" in window;
@@ -230,6 +239,7 @@ class Speaker {
   cancel() {
     if (!this.ok) return;
     this.current = null;
+    this.idleSince = Date.now();
     window.speechSynthesis.cancel();
   }
 
@@ -243,17 +253,26 @@ class Speaker {
     try { if (this.voice) u.voice = this.voice; } catch (e) { /* use the default voice */ }
     const me = { text, urgency, started: Date.now() };
     this.current = me;
+    this.idleSince = null;
     const done = () => {
       if (this.current !== me) return;
       this.current = null;
       const q = this.queued;
       this.queued = null;
       if (q && Date.now() - q.at < 3000) this._start(q.text, q.urgency);   // stale = skip
-      else if (this.onIdle) this.onIdle();
+      else {
+        this.idleSince = Date.now();
+        if (this.onIdle) this.onIdle();
+      }
     };
     u.onend = done;
     u.onerror = done;
     try { window.speechSynthesis.speak(u); } catch (e) { this.current = null; }   // never break the app
+  }
+
+  /** quiet (nothing speaking or waiting) for at least `ms` milliseconds? */
+  quietFor(ms) {
+    return !this.current && !this.queued && this.idleSince !== null && Date.now() - this.idleSince >= ms;
   }
 
   watchdog() {

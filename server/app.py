@@ -119,9 +119,44 @@ def receive_frame():
     except ValueError:
         rtt = None
     lens = request.headers.get("X-Lens", "normal")
+    pipeline.set_cadence(request.headers.get("X-Steps-Per-S", "0"))   # walking fast? (phone step counter)
     result = handle_frame(frame, "phone", len(data), rtt, lens if lens in config.LENS_FOV_LONG_DEG else "normal")
     result["ok"] = True
+    save_frame(data, result)
     return jsonify(result)
+
+
+# ---------------------------------------------------------------------------
+# Part 8 step 3: frame recorder (test data). With SAVE_FRAMES on, every picture
+# the phone sends (clean, exactly what the AI saw) is kept in
+# logs\frames\<date_time>\ together with what the system said (frames.csv).
+# Turn on:  set SMARTNAV_SAVE_FRAMES=1   (or start_server_record.bat)
+# ---------------------------------------------------------------------------
+_rec = {"dir": None, "n": 0, "last": 0.0}
+
+
+def save_frame(data, result):
+    if not config.SAVE_FRAMES:
+        return
+    now = time.time()
+    if now - _rec["last"] < 1.0 / config.SAVE_FRAMES_PER_S:
+        return
+    try:
+        if _rec["dir"] is None:
+            _rec["dir"] = config.LOGS_DIR / "frames" / time.strftime("%Y%m%d_%H%M%S")
+            _rec["dir"].mkdir(parents=True, exist_ok=True)
+            (_rec["dir"] / "frames.csv").write_text("file,time,mode,lens,say,ahead_m\n", encoding="utf-8")
+            print(f"[frames] saving pictures to {_rec['dir']}")
+        _rec["last"] = now
+        _rec["n"] += 1
+        name = f"{_rec['n']:05d}.jpg"
+        (_rec["dir"] / name).write_bytes(data)
+        g = result.get("guidance") or {}
+        say = (g.get("say") or "").replace(",", ";")
+        with open(_rec["dir"] / "frames.csv", "a", encoding="utf-8") as f:
+            f.write(f"{name},{time.strftime('%H:%M:%S')},{result.get('mode')},{result.get('lens')},{say},{g.get('ahead_m')}\n")
+    except OSError as e:                                    # never let recording break guidance
+        print("[frames] could not save:", e)
 
 
 @app.route("/api/latest")
@@ -279,6 +314,13 @@ def mode():
         wanted = (request.get_json(silent=True) or {}).get("mode", "")
         worker.submit(pipeline.set_mode, wanted).result()
     return jsonify({"mode": pipeline.get_mode(), "depth_model": pipeline.depth_model_in_use()})
+
+
+@app.route("/api/stairs", methods=["POST"])
+def stairs_choice():
+    """Part 8 step 5: the answer to 'Do you want to go up or down?'  {"choice": "up"|"down"|"no"}"""
+    choice = (request.get_json(silent=True) or {}).get("choice", "")
+    return jsonify({"choice": worker.submit(pipeline.set_stairs_choice, choice).result()})
 
 
 @app.route("/api/depth_at")

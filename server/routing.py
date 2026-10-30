@@ -625,7 +625,7 @@ def path_route(from_lat, from_lon, path_name, toward=None):
     route = {"to": {"name": to_name, "lat": coords[end][0], "lon": coords[end][1]},
              "from": {"lat": from_lat, "lon": from_lon}, "recorded": True, "path": path_name,
              "distance_m": round(total), "duration_s": round(total / 1.2), "coords": coords, "steps": steps}
-    route["summary"] = (f"Following your recorded path to {to_name}: {say_distance(total)}, "
+    route["summary"] = (f"Getting route to {to_name}: {say_distance(total)}, "
                         f"{len(turns)} turn{'s' if len(turns) != 1 else ''}. " + spoken_step(steps[0]))
     if off > 25:
         route["summary"] += f" The path starts {say_distance(off)} from you."
