@@ -276,8 +276,10 @@ def process(frame, want_display=True, lens=None):
     guidance = _planner.update(geo, objects, doors)
 
     # --- Part 8 step 5: stairs (background, like doors) + awareness -------------
-    stairs_run = _stairs_step(frame, depth, geo, w, h, timing) if _stairs is not None else None
+    stairs_run = _stairs_step(frame, depth, geo, w, h, timing) if (_stairs is not None and _mode != "outdoor") else None
     guidance, notice = _aware.update(objects, geo, guidance, _mode, stairs_run, now)
+    if _aware.stairs_raw and now - _aware.stairs_raw[1] < 2.0:
+        _planner.last_steps_time = now          # stairs model sees steps: the planner knows you are at / on a staircase
     display = draw(frame, objects, depth, geo, timing, guidance, doors) if want_display else None
     result = {
         "width": w,
@@ -441,7 +443,7 @@ def _doors_from_yolo(objects, doors, path):
     if not config.DOOR_FROM_FRIDGE or not doors:
         return doors
     for o in objects:
-        if o["label"] == "refrigerator" and any(_overlap(o["box"], d["box"]) > 0.4 for d in doors):
+        if o.get("cls", o["label"]) == "refrigerator" and any(_overlap(o["box"], d["box"]) > 0.4 for d in doors):
             o["label"] = "door"
             if path and path.get("object_id") == o["id"]:
                 path["label"] = "door"

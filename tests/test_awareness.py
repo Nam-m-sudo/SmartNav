@@ -100,6 +100,9 @@ _, notes, _ = run(frames)
 busy = [n for n in notes if n]
 check(len(busy) == 1 and "Busy road" in busy[0]["say"], "many vehicles -> 'Busy road' said once")
 
+# 7) stairs WITH the up/down question (STAIRS_ASK = True; the Open Day default is False)
+import config as _cfg
+_cfg.STAIRS_ASK = True
 # 7) stairs: asked once, then guided after the answer 'down'
 st_left = {"deg": -20, "dist_m": 3.0, "near": False, "dir": None, "side": "on your left", "box": [0, .4, .3, 1]}
 st_near = dict(st_left, deg=0, dist_m=1.0, near=True, side="ahead")

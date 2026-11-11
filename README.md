@@ -283,3 +283,8 @@ Tests: `python tests\test_openday.py` (the agreed test cases), `python tests\tes
 - Outdoors: no more "New route ... 180 metres ..." loop. The re-route pause (45 s) survives a new route, "off the route" only counts after you have reached the route once (starting inside a campus is fine: "The route starts to your left, 40 metres"), and a re-route just says "New route found."
 - Stairs: once you are on a staircase (steps seen in the last 12 s) the next steps are "Steps ahead. Walk carefully" (calm, no beep), not "Stop. Path blocked" / "Stop. Steps in front of you" swapping. "Landing. Turn to your right" still works.
 - "Busy road" at most once every 2 minutes.
+
+### Fixes after the 10:45 pm test
+- Cupboard / big object ahead: the open side is worked out from 3 m away (while the gap is still visible) and used up close, plus the side of the object's box with more room -> "Cupboard ahead. Move to your left" instead of "Stop. Path blocked".
+- Stairs: the stairs model is back ON indoors but WITHOUT the up/down question (`STAIRS_ASK = False`): it only makes sure "Steps ahead. Walk carefully" / "Steps on your right. Walk carefully" come early (about 9 s earlier on your stairs video). When the thing in your path is the staircase, it is not steered around. Outdoors it does not run (speed). `STAIRS_DETECTION = False` switches it off completely.
+- A whole flight is recognised from depth at steeper slopes too (your stairs measured 0.8-1.3 rise per metre) and announced from 3 m.

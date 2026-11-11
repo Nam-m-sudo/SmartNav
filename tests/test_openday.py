@@ -83,6 +83,13 @@ s = plan(geo({0: 1.6}, step_up_m=1.6))
 check(s == "Steps ahead. Walk carefully", "I7 steps up ahead", s)
 s = plan(geo({0: 0.6, -10: 0.6, 10: 0.6}, stairs_up_m=0.6))
 check("Steps" in s, "I7b a flight of stairs rising right ahead (slope) -> steps, not 'Path blocked'", s)
+# I10 (cupboard test video): open space on the LEFT seen from 2.5 m; up close the cupboard fills the view
+p10 = Planner(); p10.mode = "indoor"
+for _ in range(3):
+    p10.update(geo({0: 2.5, 10: 2.5, 20: 2.5, 30: 2.6, -10: 2.6, -20: 4.0, -30: 5.0}), [], [])
+for _ in range(4):
+    out10 = p10.update(geo({d: 0.8 for d in DEGS}), [], [])
+check("left" in out10["say"] and "Path blocked" not in out10["say"], "I10 cupboard: gap on the left seen earlier -> left, not 'Path blocked'", out10["say"])
 s = plan(geo({d: 0.7 for d in DEGS}), steps_ago=3)
 check(s == "Steps ahead. Walk carefully", "I7c ON the stairs, next steps look like a wall -> calm steps, not 'Stop. Path blocked'", s)
 s = plan(geo({d: 0.7 for d in DEGS}))
@@ -91,6 +98,15 @@ says = [plan(geo({0: x, -10: x + 0.05, 10: x + 0.05, -20: x + 0.1, 20: x + 0.12,
         for x in (0.95, 1.1, 1.3, 1.45)]
 check(not any("Slow down" in x for x in says), "I9 obstacles 1-1.5 m, sides only a bit better: never a bare 'Slow down'",
       " | ".join(says))
+
+# I11 stairs model (no question): stairs ahead / on the left
+st_a = {"deg": 2, "dist_m": 3.0, "near": False, "dir": None, "side": "ahead", "box": [.3, .4, .7, .9], "conf": 0.5}
+st_l = dict(st_a, deg=-22, side="on your left")
+for st, want in ((st_a, "Steps ahead. Walk carefully"), (st_l, "Steps on your left. Walk carefully")):
+    a11 = Awareness()
+    for k in range(4):
+        g11, n11 = a11.update([], None, KEEP, "indoor", [st] if k % 2 == 0 else None, now=4000 + k / 3)
+    check(g11 and g11["say"] == want and n11 is None, f"I11 stairs model sees stairs {st['side']} (no question)", g11 and g11["say"])
 
 print("--- OUTDOOR, calm road ---")
 s = plan(geo({0: 3.0, -10: 3.1, 10: 3.2}), mode="outdoor")

@@ -50,6 +50,7 @@ class Planner:
         self.drop_history = []
         self.step_history = []
         self.flight_history = []
+        self.pre_side = None            # (side, time) open side seen from 1.5-3 m away
         self.door_seen = False
         self.door_announced = False
         self.last_door_time = -1e9
@@ -196,7 +197,8 @@ class Planner:
         if sum(self.step_history) < config.STEP_CONFIRM_FRAMES.get(self.mode, 1):
             step = None
         on_steps = now - self.last_steps_time < config.ON_STEPS_S        # already walking up / down a flight
-        if step is not None and step < config.STEP_WARN_M and not name:
+        flight = geo.get("stairs_up_m") is not None and sum(self.flight_history) >= 3
+        if step is not None and step < (config.FLIGHT_WARN_M if flight else config.STEP_WARN_M) and not name:
             self.last_steps_time = now
             if step < config.STOP_DISTANCE_M and not on_steps:
                 return self._g("stop_step_up", "Stop. Steps in front of you. Walk carefully", DANGER, step)
@@ -207,8 +209,14 @@ class Planner:
         if self.fast and ahead < config.FAST_OBSTACLE_M and ahead >= self._p("STEER_DISTANCE_M"):
             return self._g("fast_slow", "Walking fast. Slow down", CAUTION, ahead)
 
-        # 3) path ahead is free enough -> keep going
+        # 3) path ahead is free enough -> keep going. But if something is coming up (within
+        #    3 m), work out the open side NOW, while the gap is still in view - up close the
+        #    obstacle fills the picture (tested: cupboard -> "Stop. Path blocked" with space on the left)
         if ahead >= self._p("STEER_DISTANCE_M"):
+            if ahead < config.PREPLAN_M:
+                pre = self._best_heading(heads, ahead) or self._more_open(heads, ahead)
+                if pre is not None:
+                    self.pre_side = (-1 if pre["deg"] < 0 else 1, now)
             return self._g("keep_going", "Keep going", CLEAR, ahead)
 
         what = f"{name} ahead" if name else "Obstacle ahead"
@@ -228,6 +236,19 @@ class Planner:
         weak = best is None
         if best is None:
             best = self._more_open(heads, ahead)
+        # the open side seen from further away (pre-planned), then: which side of the named object has more room
+        if best is None and self.pre_side and now - self.pre_side[1] < config.PRE_SIDE_S:
+            d = config.SLIGHT_MAX_DEG + 1
+            best = {"deg": d if self.pre_side[0] > 0 else -d, "clear_m": ahead}
+            weak = False
+        if best is None and name:
+            ob = self._obj_ahead(geo, objects)
+            if ob is not None and "angle_l" in ob:
+                room_l, room_r = ob["angle_l"] + max_deg, max_deg - ob["angle_r"]
+                if abs(room_l - room_r) >= config.OBJECT_ROOM_DEG:
+                    d = config.SLIGHT_MAX_DEG + 1
+                    best = {"deg": -d if room_l > room_r else d, "clear_m": ahead}
+                    weak = False
         # the side chosen a few seconds ago (the gap is now out of the camera's view) - as in step3_fix2
         if best is None and self.last_side and now - self.last_side_time < config.SIDE_MEMORY_S:
             open_l, open_r = self._openness(heads)

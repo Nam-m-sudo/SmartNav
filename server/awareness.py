@@ -423,7 +423,9 @@ class Awareness:
             if wl is not None and wr is not None and wl < config.WALL_CLOSE_M and wr < config.WALL_CLOSE_M:
                 return _g("person_wait", "Person close. Wait", CAUTION, d)
             side = self._open_side(geo, "left" if c > 0 else "right")    # away from where the person is
-            return _g(f"person_close_{side}", f"Person close. Move to your {side}", CAUTION, d)
+            g = _g(f"person_close_{side}", f"Person close. Move to your {side}", CAUTION, d)
+            g["override_same"] = True                     # a person 1 m away matters more than "Steps ahead"
+            return g
         if config.PERSON_NOTE_MIN_M <= d <= config.PERSON_NOTE_M and o["id"] not in self.person_noted:
             self.person_noted.add(o["id"])
             g = _g("person_note", f"Person coming nearby, {_metres(round(d))}", INFO, d)
@@ -477,6 +479,24 @@ class Awareness:
             if self.on_stairs and self.choice in ("up", "down") and gone < config.STAIRS_ON_HOLD_S:
                 return self._on_stairs_g(guidance, geo), None
             return None, None
+
+        # Open Day final: no question - the stairs model only makes sure steps are announced EARLY
+        if not config.STAIRS_ASK:
+            d = s.get("dist_m")
+            if guidance and guidance["urgency"] >= DANGER and not str(guidance.get("command", "")).startswith(("stop", "wall", "landing")):
+                return None, None
+            if abs(s["deg"]) > config.STAIRS_AHEAD_DEG:
+                side = "left" if s["deg"] < 0 else "right"
+                g = _g(f"steps_side_{side}", f"Steps on your {side}. Walk carefully", CAUTION, d or 3)
+            else:
+                g = _g("step_up", "Steps ahead. Walk carefully", CAUTION, d or 3)   # same command as the planner's
+            g["override_same"] = True
+            if guidance and guidance["urgency"] >= DANGER:
+                g["override_same"] = False
+                g["urgency"] = DANGER                     # replace the planner's "Stop. Path blocked" in front of stairs
+                g["say"] = "Stop. Steps in front of you. Walk carefully" if s.get("near") else g["say"]
+                g["command"] = "stop_step_up" if s.get("near") else g["command"]
+            return g, None
 
         # a NEW staircase: say where it is and ask
         if not self.asked:
@@ -577,6 +597,12 @@ class Awareness:
         if now - t > config.STAIRS_NAME_S or not xy:
             return g
         if box[0] - 0.05 <= xy[0] <= box[2] + 0.05 and box[1] - 0.05 <= xy[1] <= box[3] + 0.05:
+            if not config.STAIRS_ASK:
+                # the "obstacle" IS the staircase: don't steer around it ("Stop. Stairs ahead. Move to your
+                # right" swapping with "Steps ahead" in the stairs test) - one steady steps instruction
+                return {"command": "step_up", "say": "Steps ahead. Walk carefully", "urgency": CAUTION,
+                        "ahead_m": g.get("ahead_m", 1.0), "heading_deg": 0, "drop_m": None,
+                        "changed": g.get("changed", False)}
             g = dict(g)
             g["say"] = g["say"].replace("Obstacle ahead", "Stairs ahead")
         return g

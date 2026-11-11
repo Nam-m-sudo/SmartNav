@@ -258,6 +258,10 @@ MORE_OPEN_BY_M = 0.15       # no clearly better side: still suggest a side reach
 TURN_SIDE_MIN_M = 0.15      # wall ahead: one half of the view this much more open -> "Wall ahead. Turn to your left"
 ON_STEPS_S = 12             # steps seen in the last 12 s = you are on a staircase (calm, no repeated Stop)
 LANDING_MEMORY_S = 10       # wall within 10 s after steps = a landing -> "Landing. Turn to your right"
+FLIGHT_WARN_M = 3.0         # a whole flight of stairs ahead is announced from 3 m
+PREPLAN_M = 3.0             # from 3 m the open side is worked out silently (used when the obstacle fills the view up close)
+PRE_SIDE_S = 6              # ... and remembered this long
+OBJECT_ROOM_DEG = 8         # named object ahead: step to the side of its box with 8 deg more room
 STEP_WARN_M = 2.0           # "Steps ahead. Walk carefully" from this far
 OUTDOOR_BLOCK_STOP_M = 0.6  # outdoors "Stop. Path blocked" (no name, no direction) only this close
 DROP_DANGER_M = 1.0         # steps going down closer than this -> "Stop. Steps going down"
@@ -356,7 +360,7 @@ DOOR_THREADS = 2              # door model runs in the BACKGROUND with its own t
 DOOR_REPEAT_S = 20            # don't repeat the door message for the same door within 20 s
 
 # Names spoken / shown for some COCO classes (classroom desks look like "dining table" to YOLO)
-SPEAK_NAMES = {"dining table": "desk", "tv": "screen", "motorcycle": "bike", "bicycle": "cycle"}   # bike/cycle: how people here say it
+SPEAK_NAMES = {"dining table": "desk", "tv": "screen", "motorcycle": "bike", "bicycle": "cycle", "refrigerator": "cupboard"}   # steel almirahs look like fridges to YOLO   # bike/cycle: how people here say it
 
 # Safety net from YOLO itself (Part 7 fix): people/vehicles in your path block it
 # even when the depth model misjudges them (it underestimates things very close
@@ -402,7 +406,8 @@ BUSY_VISIBLE = 3              # or 3+ vehicles in view at once (for 3 frames)
 BUSY_MAX_DIST_M = 15
 BUSY_REPEAT_S = 120           # say "Busy road" at most once every 2 minutes
 # Stairs (open-vocabulary YOLOE model with the prompt "stairs", like the door model)
-STAIRS_DETECTION = False      # Open Day final: off (steps are found from depth). True + models/stairs.onnx = stairs model + up/down question
+STAIRS_DETECTION = True       # stairs model (models/stairs.onnx) finds steps EARLY indoors (depth alone found them late in the dark)
+STAIRS_ASK = False            # False = no "up or down?" question, just "Steps ahead. Walk carefully"
 STAIRS_MODEL = MODELS_DIR / "stairs.onnx"
 STAIRS_CONF = 0.20            # tested on your staircase video: real stairs 0.26-0.53
 STAIRS_EVERY_N_FRAMES = 3     # runs in the background, between the door model runs
@@ -445,4 +450,4 @@ PERSON_CLOSE_M = 1.2          # ... within 1.2 m -> "Person close. Move to your 
 # rises like a slope of ~17-45 degrees -> "Steps ahead. Walk carefully" (not "Path blocked")
 STAIRS_SLOPE_RANGE_M = 3.0
 STAIRS_SLOPE_MIN = 0.35       # rise per metre (~19 deg); ramps and flat floor are below this
-STAIRS_SLOPE_MAX = 1.0        # 45 deg; a wall is far steeper / not a straight slope
+STAIRS_SLOPE_MAX = 1.5        # depth sees real stairs steeper than they are (your stairs measured 0.8-1.3); a wall is not a straight slope
