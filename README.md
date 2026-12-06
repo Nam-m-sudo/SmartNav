@@ -152,10 +152,10 @@ python tests\check_server.py
 - **Off the route** for 3 GPS fixes: "You are off the route. Finding a new route" (automatic).
 - **Facing the wrong way** (compass): "You are facing the wrong way. Turn around."
 - **Weak GPS** (worse than ±40 m, e.g. under a canopy): "Route paused. Obstacle guidance continues". It resumes by itself.
-- **Nearby place with no mapped path:** compass guidance, e.g. "Tower four entrance, 40 metres, slightly right".
+- **Nearby place with no mapped path:** compass guidance, e.g. "Library, 40 metres, slightly right".
 - **Record a path** (college campus): tap ⏺ **Record a path**, walk to the place, tap ■ **Stop and save**, and give it a name. Later say that name in Where to: it guides along exactly that path, in either direction, with its turns.
 - **Tap the map** on any point: **Save as place** or **Go here**.
-- **Search** now also looks through OpenStreetMap names around you (Overpass), so "Nayandahalli metro", "Starbucks" and "Divinity Mall" are found nearby.
+- **Search** now also looks through OpenStreetMap names around you (Overpass), so "the nearest metro station", "a coffee shop" and "a shopping mall" are found nearby.
 - **Hold the phone sideways** (landscape) to see wider (about ±32° instead of ±19°). Side gaps are noticed earlier.
 - iPhone: allow **Motion & Orientation** when asked (needed for the compass).
 
@@ -187,15 +187,15 @@ The phone no longer gives up after one slow picture.
 Map routes still work: they use the hotspot's mobile data to fetch the route.
 
 ## Record a path with start and end names (Part 8 step 2)
-For places with no mapped footpaths (inside the apartment complex, the college campus).
+For places with no mapped footpaths (inside an apartment complex or a college campus).
 
-1. Outdoor tab -> stand at the START (e.g. Tower 4 entrance) -> wait until `GPS: ±… m` shows.
+1. Outdoor tab -> stand at the START (e.g. Building A entrance) -> wait until `GPS: ±… m` shows.
 2. Tap **⏺ Record a path**. It asks *"Where are you now?"* -> say (or type in the box first) the start name.
 3. Walk the path normally (phone upright, like when navigating). The box shows points, metres and **GPS now: ±X m (good / ok / weak)**.
    Points worse than ±25 m are skipped. If the GPS stays bad it says *"GPS weak here"*.
 4. At the END (e.g. Main gate) tap **■ Stop and save path** -> say the end name.
 5. It says the length and how good the GPS was. **Both names** are now saved places (🛤️):
-   say *"Main gate"* at the tower -> guided along the path; say *"Tower 4 entrance"* at the gate -> guided back the same way.
+   say *"Main gate"* at Building A -> guided along the path; say *"Building A entrance"* at the gate -> guided back the same way.
 - One place can be the end of several paths (Main gate -> Library, Main gate -> Canteen): the path nearest to you is used.
 - Quality: **good** = median GPS ±10 m or better, **ok** = ±20 m, **weak** = worse (it still saves, but warns; record again in daylight / open area).
 - Old paths (recorded before this step, one name) still work.
@@ -206,7 +206,7 @@ For places with no mapped footpaths (inside the apartment complex, the college c
 - Daylight, sky visible. Stay ~3 m away from tall walls / under canopies when you can.
 - Before tapping Record, wait 20-30 s at the start until GPS shows ±10 m or better.
 - Walk at normal speed, don't stop for long in the middle, follow the exact route a visitor should take.
-- Names: short and different from each other ("Main gate", "Tower 4 entrance", "Demo room block") - you will SAY them later.
+- Names: short and different from each other ("Main gate", "Building A entrance", "Library block") - you will SAY them later.
 
 ## Outdoor obstacle tuning (Part 8 step 3)
 Outdoors the ground is not flat like a room floor (ramps, driveway slopes, road camber), and the old code
